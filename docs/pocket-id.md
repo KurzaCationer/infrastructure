@@ -38,6 +38,13 @@ Automated Pocket ID backups are not configured. Back up the database and its
 [matching encryption key](pocket-id-encryption-key.md) together. Deleting the
 namespace or PVC can delete the data. Retired resources require manual removal.
 
+Before syncing v3, take a consistent offline backup of the v2 data volume
+and confirm the matching encryption key is recoverable. The SQLite upgrade
+needs GitHub release access and an executable, writable `/app/cache`.
+To roll back, restore the v2 backup before starting the old image.
+Wait for v3 to serve requests before running the identity layer with
+`irashack/pocketid` 4.x, which uses the new `/api/admin` endpoints.
+
 Retain the identity state and Bitwarden client-secret record. Pocket ID cannot
 return an existing OIDC client secret.
 
