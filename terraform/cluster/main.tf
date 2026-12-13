@@ -68,7 +68,7 @@ module "cluster" {
   enable_kube_proxy          = false
   cilium_gateway_api_enabled = true
   # Includes the host-network Gateway status fix (first backported in 1.19.6).
-  cilium_version     = "1.19.9"
+  cilium_version     = "1.20.5"
   ingress_controller = "none"
   cilium_merge_values = yamlencode({
     operator = {

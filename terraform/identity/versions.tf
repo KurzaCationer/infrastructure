@@ -8,7 +8,7 @@ terraform {
     }
     pocketid = {
       source  = "irashack/pocketid"
-      version = "3.1.4"
+      version = "4.0.1"
     }
     kubernetes = {
       source  = "hashicorp/kubernetes"

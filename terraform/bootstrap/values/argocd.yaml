@@ -94,20 +94,20 @@ extraObjects:
           # Wait for controller cleanup before Terraform removes the operator.
           initContainers:
             - name: delete-root-application
-              image: registry.k8s.io/kubectl:v1.36.3
+              image: registry.k8s.io/kubectl:v1.37.4
               command: [kubectl]
               args: [delete, application.argoproj.io, infrastructure, --namespace=argocd, --ignore-not-found=true, --wait=true, --timeout=300s, --request-timeout=30s]
             - name: delete-ingress
-              image: registry.k8s.io/kubectl:v1.36.3
+              image: registry.k8s.io/kubectl:v1.37.4
               command: [kubectl]
               args: [delete, ingress, argocd, --namespace=argocd, --ignore-not-found=true, --wait=true, --timeout=120s, --request-timeout=30s]
             - name: delete-proxygroup
-              image: registry.k8s.io/kubectl:v1.36.3
+              image: registry.k8s.io/kubectl:v1.37.4
               command: [kubectl]
               args: [delete, proxygroup.tailscale.com, argocd-ingress, --ignore-not-found=true, --wait=true, --timeout=120s, --request-timeout=30s]
           containers:
             - name: delete-proxyclass
-              image: registry.k8s.io/kubectl:v1.36.3
+              image: registry.k8s.io/kubectl:v1.37.4
               command: [kubectl]
               args: [delete, proxyclass.tailscale.com, argocd-ingress, --ignore-not-found=true, --wait=true, --timeout=120s, --request-timeout=30s]
   - apiVersion: tailscale.com/v1alpha1

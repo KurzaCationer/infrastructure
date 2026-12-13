@@ -74,7 +74,7 @@ jobs:
         run: python3 "$GITHUB_WORKSPACE/.github/scripts/infrastructure_gate.py" "require-$OPERATION"
       - uses: hashicorp/setup-terraform@v4
         with:
-          terraform_version: '1.16.6'
+          terraform_version: '1.17.3'
           terraform_wrapper: false
       - name: Check configuration
         env:
@@ -115,7 +115,7 @@ jobs:
             : "${BW_ORGANIZATION_ID:?Set the BWS_ORGANIZATION_ID repository variable.}"
           fi
       - name: Authenticate to AWS with OIDC
-        uses: aws-actions/configure-aws-credentials@v6.3.0
+        uses: aws-actions/configure-aws-credentials@v6.3.2
         with:
           role-to-assume: ${{ vars.AWS_IAM_ROLE }}
           aws-region: ${{ vars.AWS_REGION }}
@@ -123,7 +123,7 @@ jobs:
       - name: Connect to the tailnet for private SSH and Kubernetes access
         uses: tailscale/github-action@v4
         with:
-          version: '1.104.1'
+          version: '1.106.5'
           oauth-client-id: ${{ vars.TS_CLIENT_ID }}
           audience: ${{ vars.TS_AUDIENCE }}
           tags: tag:ci
