@@ -10,12 +10,8 @@ on:
   workflow_run:
     workflows: [Hetzner Cloud Initialization]
     types: [completed]
+  # Required checks must run even for documentation-only pull requests.
   pull_request:
-    paths:
-      - 'terraform/**'
-      - 'argocd/**'
-      - '.github/workflows/terraform*.yml'
-      - '.github/scripts/**'
   workflow_dispatch:
 
 permissions:
@@ -75,6 +71,21 @@ jobs:
       - run: terraform fmt -check
       - run: terraform init -backend=false -input=false
       - run: terraform validate -no-color
+      - name: Run mocked Terraform tests
+        if: github.event_name == 'pull_request' && matrix.layer != 'cluster'
+        run: terraform test -no-color
+
+  manifests:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Render Kustomize and Helm manifests
+        run: /usr/bin/python3 .github/scripts/check_manifests.py
 
   cluster:
     needs: [gate, validate]

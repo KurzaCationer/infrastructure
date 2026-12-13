@@ -5,6 +5,37 @@ AWS credentials for the state bucket and a tailnet connection.
 
 Apply **cluster → bootstrap → identity**. Pocket ID must be ready before identity.
 
+## Dependency updates
+
+Once `renovate.json` is on `main`, enable GitHub Issues and grant the
+[Renovate app](https://github.com/apps/renovate) access to this repository.
+Check the Dependency Dashboard issue after the first scan. Look for Terraform
+providers and modules, Helm charts in Terraform and Argo CD, GitHub Actions,
+Pocket ID, kubectl, Cilium and the Terraform and Tailscale CLI versions.
+
+Renovate opens updates on Mondays from midnight to 06:00 Amsterdam time.
+It groups CloudNativePG and ExternalDNS chart patches for automatic rebase
+merge after checks pass. Other version updates share a manual review PR.
+Lock file maintenance can run separately. Renovate commits and PR titles use
+`chore(deps):`. Preserve the title when squashing a manual PR.
+
+PR checks validate all Terraform layers, run mocked bootstrap and identity
+tests, build Kustomize resources and render the Argo CD applications' Helm
+charts and local credentials chart. To repeat the rendering check, run
+`python3 .github/scripts/check_manifests.py` with PyYAML, kubectl and Helm.
+These checks do not plan against live state or test cluster readiness.
+Changes on `main` can trigger Terraform apply or Argo CD sync. Check cluster
+compatibility before approving kubectl minor or major updates in the dashboard.
+
+The main branch ruleset requires `Validate cluster`, `Validate bootstrap`,
+`Validate identity` and `manifests` on an up-to-date branch. Keep these jobs
+enabled for every pull request and update the ruleset if their names change.
+
+Keep the Terraform minimum version and this guide in sync when changing local
+requirements. Review Packer and its hcloud plugin manually using the
+[snapshot build guide](../terraform/cluster/hcloud-init/README.md). Their
+versions are coupled to installer checks and the security bundle checksums.
+
 ## Inputs
 
 Set `BW_ACCESS_TOKEN` and `BW_ORGANIZATION_ID` for Bitwarden.
