@@ -86,6 +86,12 @@
   "separateMajorMinor": false,
   "packageRules": [
     {
+      "description": "Review Pocket ID and provider major upgrades together before deployment",
+      "matchPackageNames": ["irashack/pocketid", "registry.terraform.io/irashack/pocketid", "ghcr.io/pocket-id/pocket-id"],
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true
+    },
+    {
       "matchManagers": ["argocd"],
       "separateMinorPatch": true
     },
