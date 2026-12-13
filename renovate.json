@@ -83,6 +83,7 @@
       "datasourceTemplate": "docker"
     }
   ],
+  "separateMajorMinor": false,
   "packageRules": [
     {
       "matchManagers": ["argocd"],
@@ -90,8 +91,7 @@
     },
     {
       "matchUpdateTypes": ["major", "minor", "patch"],
-      "groupName": "infrastructure dependencies",
-      "separateMajorMinor": false
+      "groupName": "infrastructure dependencies"
     },
     {
       "matchManagers": ["argocd"],
