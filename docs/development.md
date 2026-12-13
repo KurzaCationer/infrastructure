@@ -27,10 +27,9 @@ These checks do not plan against live state or test cluster readiness.
 Changes on `main` can trigger Terraform apply or Argo CD sync. Check cluster
 compatibility before approving kubectl minor or major updates in the dashboard.
 
-Allow Renovate to merge through the repository's branch rules before relying
-on automatic merges. Require `Validate cluster`, `Validate bootstrap`,
-`Validate identity` and `manifests` only if the workflow runs on every PR
-covered by the rule. Path filters currently skip documentation-only changes.
+The main branch ruleset requires `Validate cluster`, `Validate bootstrap`,
+`Validate identity` and `manifests` on an up-to-date branch. Keep these jobs
+enabled for every pull request and update the ruleset if their names change.
 
 Keep the Terraform minimum version and this guide in sync when changing local
 requirements. Review Packer and its hcloud plugin manually using the

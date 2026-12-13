@@ -10,13 +10,8 @@ on:
   workflow_run:
     workflows: [Hetzner Cloud Initialization]
     types: [completed]
+  # Required checks must run even for documentation-only pull requests.
   pull_request:
-    paths:
-      - 'terraform/**'
-      - 'argocd/**'
-      - '.github/workflows/**'
-      - 'renovate.json'
-      - '.github/scripts/**'
   workflow_dispatch:
 
 permissions:
