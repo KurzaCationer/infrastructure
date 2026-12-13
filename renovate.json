@@ -1,6 +1,124 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": [
-    "config:recommended"
+  "dependencyDashboard": {
+    "enabled": true
+  },
+  "automerge": false,
+  "platformAutomerge": false,
+  "automergeType": "pr",
+  "automergeStrategy": "rebase",
+  "rebaseWhen": "behind-base-branch",
+  "semanticCommits": "enabled",
+  "semanticCommitType": "chore",
+  "semanticCommitScope": "deps",
+  "timezone": "Europe/Amsterdam",
+  "schedule": ["* 0-5 * * 1"],
+  "prConcurrentLimit": 2,
+  "enabledManagers": [
+    "github-actions",
+    "terraform",
+    "argocd",
+    "kubernetes",
+    "custom.regex"
+  ],
+  "argocd": {
+    "managerFilePatterns": [
+      "argocd/applications/*.yaml"
+    ]
+  },
+  "kubernetes": {
+    "managerFilePatterns": [
+      "argocd/**/resources.yaml"
+    ]
+  },
+  "lockFileMaintenance": {
+    "enabled": true
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "terraform/cluster/main.tf"
+      ],
+      "matchStrings": [
+        "cilium_version\\s*=\\s*\"(?<currentValue>\\d+\\.\\d+\\.\\d+)\""
+      ],
+      "depNameTemplate": "cilium",
+      "datasourceTemplate": "helm",
+      "registryUrlTemplate": "https://helm.cilium.io/"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        ".github/workflows/terraform*.yml"
+      ],
+      "matchStrings": [
+        "terraform_version:\\s*'(?<currentValue>\\d+\\.\\d+\\.\\d+)'"
+      ],
+      "depNameTemplate": "hashicorp/terraform",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v?(?<version>.+)$"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        ".github/workflows/terraform-layer.yml"
+      ],
+      "matchStrings": [
+        "uses: tailscale/github-action@\\S+\\s+with:\\s+version:\\s*'(?<currentValue>\\d+\\.\\d+\\.\\d+)'"
+      ],
+      "depNameTemplate": "tailscale/tailscale",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v?(?<version>.+)$"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "terraform/bootstrap/values/argocd.yaml"
+      ],
+      "matchStrings": [
+        "image:\\s*registry\\.k8s\\.io/kubectl:(?<currentValue>v[\\d.]+)"
+      ],
+      "depNameTemplate": "registry.k8s.io/kubectl",
+      "datasourceTemplate": "docker"
+    }
+  ],
+  "packageRules": [
+    {
+      "matchManagers": ["argocd"],
+      "separateMinorPatch": true
+    },
+    {
+      "matchUpdateTypes": ["major", "minor", "patch"],
+      "groupName": "infrastructure dependencies",
+      "separateMajorMinor": false
+    },
+    {
+      "matchManagers": ["argocd"],
+      "matchDatasources": ["helm"],
+      "matchPackageNames": ["cloudnative-pg", "external-dns"],
+      "matchUpdateTypes": ["patch"],
+      "groupName": "workload chart patches",
+      "automerge": true
+    },
+    {
+      "matchManagers": [
+        "terraform"
+      ],
+      "matchDepTypes": [
+        "required_version"
+      ],
+      "enabled": false
+    },
+    {
+      "matchPackageNames": [
+        "registry.k8s.io/kubectl"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "major"
+      ],
+      "dependencyDashboardApproval": true
+    }
   ]
 }
