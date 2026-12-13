@@ -10,6 +10,22 @@ update existing nodes.
 
 ## Application ingress
 
+Before upgrading Cilium, check its required Gateway API versions and CRDs.
+Pin the bundle in [cluster Terraform](../terraform/cluster/main.tf).
+Kube-hetzner 3.2.1 installs five CRDs. The [supplemental Kustomization](../terraform/cluster/gateway-api/kustomization.yaml.tpl)
+installs TLSRoute and BackendTLSPolicy from the same release, then Terraform
+restarts the operator so it discovers them. Apply new CRD requirements before
+upgrading Cilium when possible. The supplemental step runs after cluster setup.
+
+If Cloudflare returns 525 despite Ready certificates, check Gateway registration
+and TLS secret synchronization. Gateway status can remain stale after an upgrade.
+
+```sh
+kubectl -n kube-system logs deployment/cilium-operator | grep -E 'Required GatewayAPI|Setting up Secret synchronization'
+kubectl -n cilium-secrets get secrets
+curl --fail https://auth.kurza.nl/.well-known/openid-configuration
+```
+
 Cloudflare settings for `dylannas.nl` and `kurza.nl`:
 
 - API token: **Zone / DNS / Edit** and **Zone / Zone / Read**, limited to these zones.

@@ -16,6 +16,10 @@ provider "hcloud" {
   token = data.bitwarden-secrets_secret.hcloud_token.value
 }
 
+locals {
+  gateway_api_version = "v1.6.3"
+}
+
 module "cluster" {
   source  = "kube-hetzner/kube-hetzner/hcloud"
   version = "3.2.1"
@@ -67,7 +71,23 @@ module "cluster" {
   cni_plugin                 = "cilium"
   enable_kube_proxy          = false
   cilium_gateway_api_enabled = true
-  # Includes the host-network Gateway status fix (first backported in 1.19.6).
+  gateway_api_version        = local.gateway_api_version
+  # kube-hetzner 3.2.1 installs only five standard CRDs. Cilium 1.20
+  # also requires TLSRoute and BackendTLSPolicy at operator startup.
+  user_kustomizations = {
+    "1" = {
+      source_folder        = "${path.module}/gateway-api"
+      kustomize_parameters = { version = local.gateway_api_version }
+      post_commands        = <<-EOT
+        set -eu
+        kubectl wait --for=condition=Established --timeout=120s \
+          crd/tlsroutes.gateway.networking.k8s.io \
+          crd/backendtlspolicies.gateway.networking.k8s.io
+        kubectl -n kube-system rollout restart deployment/cilium-operator
+        kubectl -n kube-system rollout status deployment/cilium-operator --timeout=180s
+      EOT
+    }
+  }
   cilium_version     = "1.20.5"
   ingress_controller = "none"
   cilium_merge_values = yamlencode({
