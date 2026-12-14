@@ -17,7 +17,8 @@ provider "hcloud" {
 }
 
 locals {
-  gateway_api_version = "v1.6.3"
+  gateway_api_version    = "v1.6.3"
+  tailscale_node_version = "1.106.5"
 }
 
 module "cluster" {
@@ -43,6 +44,7 @@ module "cluster" {
   tailscale_auth_key       = var.tailscale_auth_key
   tailscale_node_transport = {
     bootstrap_mode  = "cloud_init"
+    version         = local.tailscale_node_version
     magicdns_domain = var.tailscale_magicdns_domain
     auth = {
       mode                         = "auth_key"

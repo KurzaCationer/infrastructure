@@ -37,6 +37,16 @@
   "customManagers": [
     {
       "customType": "regex",
+      "managerFilePatterns": ["terraform/cluster/main.tf"],
+      "matchStrings": [
+        "tailscale_node_version\\s*=\\s*\"(?<currentValue>\\d+\\.\\d+\\.\\d+)\""
+      ],
+      "depNameTemplate": "tailscale/tailscale",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>\\d+\\.\\d+\\.\\d+)$"
+    },
+    {
+      "customType": "regex",
       "managerFilePatterns": [
         "terraform/cluster/main.tf"
       ],
