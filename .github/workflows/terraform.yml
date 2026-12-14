@@ -22,9 +22,26 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      validate: ${{ steps.select.outputs.validate }}
+      start_layer: ${{ steps.select.outputs.start_layer }}
+      manifests: ${{ steps.select.outputs.manifests }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: select
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 .github/scripts/terraform_changes.py
+
   gate:
+    needs: changes
     if: >-
-      github.event_name != 'pull_request' &&
+      github.event_name != 'pull_request' && needs.changes.outputs.start_layer != '' &&
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
       (github.event_name != 'workflow_run' ||
        (github.event.workflow_run.conclusion == 'success' &&
@@ -32,7 +49,7 @@ jobs:
         github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-latest
     outputs:
-      enabled: ${{ steps.gate.outputs.enabled }}
+      start_layer: ${{ steps.gate.outputs.enabled == 'true' && needs.changes.outputs.start_layer || '' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -45,10 +62,10 @@ jobs:
         run: python3 .github/scripts/infrastructure_gate.py check-apply
 
   validate:
-    needs: gate
+    needs: [changes, gate]
     if: >-
-      always() && !cancelled() &&
-      (github.event_name == 'pull_request' || needs.gate.outputs.enabled == 'true')
+      !cancelled() &&
+      (github.event_name == 'pull_request' || needs.gate.outputs.start_layer != '')
     name: Validate ${{ matrix.layer }}
     runs-on: ubuntu-latest
     strategy:
@@ -61,29 +78,44 @@ jobs:
       TF_IN_AUTOMATION: 'true'
       TF_INPUT: 'false'
     steps:
-      - uses: actions/checkout@v7
+      - name: Require successful change detection
+        if: needs.changes.result != 'success'
+        working-directory: .
+        run: exit 1
+      - if: &selected contains(fromJSON(needs.changes.outputs.validate || '[]'), matrix.layer)
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: hashicorp/setup-terraform@v4
+      - if: *selected
+        uses: hashicorp/setup-terraform@v4
         with:
           terraform_version: '1.17.3'
           terraform_wrapper: false
-      - run: terraform fmt -check
-      - run: terraform init -backend=false -input=false
-      - run: terraform validate -no-color
-      - name: Test Tailscale node upgrades and rollback
-        if: matrix.layer == 'cluster'
-        run: bash tests/update-tailscale.sh
-      - name: Run mocked Terraform tests
-        if: github.event_name == 'pull_request' && matrix.layer != 'cluster'
-        run: terraform test -no-color
+      - name: Validate and test layer
+        if: *selected
+        shell: bash
+        run: |
+          terraform fmt -check
+          terraform init -backend=false -input=false
+          terraform validate -no-color
+          if [[ "${{ matrix.layer }}" == cluster ]]; then
+            bash tests/update-tailscale.sh
+          elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            terraform test -no-color
+          fi
 
   manifests:
-    if: github.event_name == 'pull_request'
+    needs: changes
+    if: >-
+      !cancelled() && github.event_name == 'pull_request' &&
+      (needs.changes.result != 'success' || needs.changes.outputs.manifests == 'true')
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
+      - name: Require successful change detection
+        if: needs.changes.result != 'success'
+        run: exit 1
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -92,7 +124,7 @@ jobs:
 
   cluster:
     needs: [gate, validate]
-    if: needs.gate.outputs.enabled == 'true'
+    if: needs.gate.outputs.start_layer == 'cluster'
     permissions:
       contents: read
       id-token: write
@@ -104,7 +136,10 @@ jobs:
       BWS_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
 
   bootstrap:
-    needs: cluster
+    needs: [gate, validate, cluster]
+    if: >-
+      !cancelled() && !failure() && needs.validate.result == 'success' &&
+      (needs.gate.outputs.start_layer == 'bootstrap' || needs.cluster.result == 'success')
     permissions:
       contents: read
       id-token: write
@@ -117,7 +152,10 @@ jobs:
       BWS_OPERATOR_ACCESS_TOKEN: ${{ secrets.BWS_OPERATOR_ACCESS_TOKEN }}
 
   identity:
-    needs: bootstrap
+    needs: [gate, validate, bootstrap]
+    if: >-
+      !cancelled() && !failure() && needs.validate.result == 'success' &&
+      (needs.gate.outputs.start_layer == 'identity' || needs.bootstrap.result == 'success')
     permissions:
       contents: read
       id-token: write

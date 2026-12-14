@@ -46,6 +46,17 @@ The main branch ruleset requires `Validate cluster`, `Validate bootstrap`,
 `Validate identity` and `manifests` on an up-to-date branch. Keep these jobs
 enabled for every pull request and update the ruleset if their names change.
 
+Required checks report on every PR, skipping work for unaffected paths.
+Argo CD and bootstrap chart edits trigger manifest rendering. Layer tests
+alone validate their own layer without deploying. README files and the
+separate hcloud-init build inputs do not trigger Terraform work.
+
+On push to main, identity changes apply only identity. Bootstrap changes
+also apply identity, and cluster changes apply all three because later
+layers read earlier state. Shared Terraform automation changes, missing
+diff history, manual runs and successful initialization select all layers.
+Use a manual run to reconcile all layers after a missed or failed deployment.
+
 Keep the Terraform minimum version and this guide in sync when changing local
 requirements. Review Packer and its hcloud plugin manually using the
 [snapshot build guide](../terraform/cluster/hcloud-init/README.md). Their
