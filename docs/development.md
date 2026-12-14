@@ -19,6 +19,21 @@ merge after checks pass. Other version updates share a manual review PR.
 Lock file maintenance can run separately. Renovate commits and PR titles use
 `chore(deps):`. Preserve the title when squashing a manual PR.
 
+Renovate tracks `tailscale_node_version` in `terraform/cluster/main.tf` separately
+from the operator chart and CI client. The pin controls cloud-init and existing
+nodes. A change to the pin, node ID or updater triggers the cluster apply to
+check the installed binaries. Normal plans do not poll nodes for drift.
+To repeat the check, plan with
+`-replace='terraform_data.tailscale_version["control-plane:<key>"]'`
+using the actual address from `terraform state list`.
+
+The single control plane may briefly lose SSH and API connectivity on restart.
+Keep Hetzner console access available. The systemd job restores the previous
+binaries on local health failure. If SSH drops, verify `tailscale status` and
+`tailscale version --daemon` on the node before retrying the apply. Check
+`journalctl -u tailscaled` for daemon errors. Add rollout serialization before
+expanding to multiple nodes because Terraform can update them concurrently.
+
 PR checks validate all Terraform layers, run mocked bootstrap and identity
 tests, build Kustomize resources and render the Argo CD applications' Helm
 charts and local credentials chart. To repeat the rendering check, run

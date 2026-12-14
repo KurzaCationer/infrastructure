@@ -71,6 +71,9 @@ jobs:
       - run: terraform fmt -check
       - run: terraform init -backend=false -input=false
       - run: terraform validate -no-color
+      - name: Test Tailscale node upgrades and rollback
+        if: matrix.layer == 'cluster'
+        run: bash tests/update-tailscale.sh
       - name: Run mocked Terraform tests
         if: github.event_name == 'pull_request' && matrix.layer != 'cluster'
         run: terraform test -no-color
