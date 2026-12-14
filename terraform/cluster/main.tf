@@ -51,6 +51,9 @@ module "cluster" {
     routing = {
       advertise_node_private_routes = false
     }
+    ssh = {
+      enable_tailscale_ssh = true
+    }
     # Required by kube-hetzner v3.2.1 when combining Cilium and Tailscale.
     enable_experimental_cilium = true
   }
