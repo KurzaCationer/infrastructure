@@ -40,3 +40,10 @@ render(
     "--namespace", "tailscale",
     "--set", "organizationId=test,clientId=test,clientSecret=test",
 )
+
+render(
+    "helm", "template", "argocd-root",
+    "terraform/bootstrap/charts/argocd-root",
+    "--namespace", "argocd",
+    "--set", "organizationId=test,publicIPv4=192.0.2.1,encryptionKeySecretId=test,apiKeySecretId=test",
+)

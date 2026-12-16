@@ -31,13 +31,13 @@ spec:
                     patch: |
                       - op: replace
                         path: /spec/organizationId
-                        value: ${organization_id}
+                        value: {{ .Values.organizationId }}
                       - op: replace
                         path: /spec/map/0/bwSecretId
-                        value: ${pocket_id_encryption_key_secret_id}
+                        value: {{ .Values.encryptionKeySecretId }}
                       - op: replace
                         path: /spec/map/1/bwSecretId
-                        value: ${pocket_id_api_key_secret_id}
+                        value: {{ .Values.apiKeySecretId }}
             - op: replace
               path: /spec/syncPolicy/automated/enabled
               value: true
@@ -54,14 +54,14 @@ spec:
                     patch: |
                       - op: replace
                         path: /spec/organizationId
-                        value: ${organization_id}
+                        value: {{ .Values.organizationId }}
                   - target:
                       kind: Gateway
                       name: public
                     patch: |
                       - op: replace
                         path: /metadata/annotations/external-dns.kubernetes.io~1target
-                        value: ${public_ipv4}
+                        value: {{ .Values.publicIPv4 }}
   syncPolicy:
     automated:
       prune: true

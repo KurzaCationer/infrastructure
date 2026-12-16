@@ -133,17 +133,6 @@ resource "helm_release" "argocd" {
   values = [
     file("${path.module}/values/argocd.yaml"),
     yamlencode({
-      extraObjects = concat(
-        yamldecode(file("${path.module}/values/argocd.yaml")).extraObjects,
-        [
-          yamldecode(templatefile("${path.module}/values/root-application.yaml.tftpl", {
-            organization_id                    = var.bitwarden_organization_id
-            public_ipv4                        = data.terraform_remote_state.cluster.outputs.public_ingress_ipv4
-            pocket_id_encryption_key_secret_id = bitwarden-secrets_secret.pocket_id_encryption.id
-            pocket_id_api_key_secret_id        = bitwarden-secrets_secret.pocket_id_api.id
-          })),
-        ],
-      )
       configs = {
         cm = {
           url = local.argocd_url
@@ -157,4 +146,20 @@ resource "helm_release" "argocd" {
   # The Argo CD pre-delete hook waits for Ingress, ProxyGroup and ProxyClass
   # cleanup before this dependency allows the operator to be uninstalled.
   depends_on = [helm_release.tailscale_operator, kubernetes_secret_v1.public_bitwarden_auth, kubernetes_secret_v1.identity_bitwarden_auth]
+}
+
+# Helm must discover the Application CRD after Argo CD has installed it.
+resource "helm_release" "argocd_root" {
+  name      = "argocd-root"
+  namespace = helm_release.argocd.namespace
+  chart     = "${path.module}/charts/argocd-root"
+  atomic    = true
+  timeout   = 600
+
+  values = [yamlencode({
+    organizationId        = var.bitwarden_organization_id
+    publicIPv4            = data.terraform_remote_state.cluster.outputs.public_ingress_ipv4
+    encryptionKeySecretId = bitwarden-secrets_secret.pocket_id_encryption.id
+    apiKeySecretId        = bitwarden-secrets_secret.pocket_id_api.id
+  })]
 }
