@@ -5,14 +5,67 @@ Pocket ID is served at `https://auth.kurza.nl`. Cloudflare must use **Full
 
 ## Administrator enrollment
 
-Complete `https://auth.kurza.nl/setup` immediately after first deployment.
-The first visitor can claim the administrator account. Register a recovery
-passkey as well as your primary passkey.
+The first visitor can claim the administrator account. Configure the
+[Actions settings](setup.md) before deploying. Use a dedicated, stable egress
+IP. Everyone sharing that IP can reach setup. Keep local Argo CD admin access.
+
+On a fresh install **Terraform Apply** creates or re-enables the first Cloudflare
+custom block rule (`kurza_pocket_id_enrollment`) before bootstrap. It covers
+the entire hostname except `POCKET_OPERATOR_IP`. Identity provisioning waits
+for approval. Keep DNS proxied, the origin restricted to Cloudflare and the
+rule first. Remove any conflicting allow or bypass policies.
+
+1. The identity job expects HTTP 403 from the GitHub runner while enrollment
+   is pending. From an unrelated network, confirm both `/setup` and
+   `/.well-known/openid-configuration` are blocked. Stop if either is reachable.
+2. As the operator, open `https://auth.kurza.nl/setup` with valid TLS. On a
+   restore, sign in with the expected account. Unexpected setup on a restore
+   or an unknown administrator on a new install requires investigation.
+3. Confirm the administrator's username, email and privileges. Register a
+   primary passkey and a recovery passkey on a separate device. Test each in
+   a fresh browser session and verify both sign in as the expected admin.
+   If interrupted, leave the restriction in place and resume from step 1.
+4. As the designated operator, open **Actions → Pocket ID Enrollment → Run
+   workflow** on `main`. Choose `release`, paste the current claim UID from
+   the deferred job summary or the command below, and type
+   `verified-both-passkeys`. This is a personal attestation. Actions checks
+   the claim and deployment, disables the rule, records approval on the claim
+   and runs public discovery and identity provisioning. Verify browser login.
+
+```sh
+kubectl -n pocket-id get pvc pocket-id-data -o jsonpath='{.metadata.uid}'
+```
+
+**Existing initialized installations** stay public. Without a managed rule
+or approval, bootstrap pauses. Verify administrator ownership and both
+passkeys, then use `adopt` with the same UID and confirmation. Rerun the
+paused Terraform Apply. Never adopt an empty or restored database.
+
+**Before recovery**, run `restrict` and verify step 1 before touching the
+volume, even if you intend to reuse the claim. This enables the rule and
+clears approval. Repeat enrollment checks and release using a new dispatch.
+If your address changes, update `POCKET_OPERATOR_IP` and run `restrict` again.
+Actions cannot detect out-of-band storage changes between runs. The approval
+annotation alone cannot block HTTP traffic.
+
+If release fails, inspect the rule and claim before retrying. If ownership
+or approval is uncertain, run `restrict` immediately and repeat the checks.
+If approval succeeded but discovery or provisioning failed, rerun **Terraform
+Apply** after correcting the failure.
 
 Add your account to **argocd-admins** in Pocket ID, then choose **Log in via
 Pocket ID** at `https://argocd.<your-tailnet>.ts.net`.
 Other users have no default Argo CD permissions. CLI SSO has no localhost
 callback configured; retain local Argo CD admin access.
+
+Rehearse on an isolated disposable installation with an empty claim and a
+dedicated test hostname configured consistently for TLS, routing, Pocket ID,
+discovery and the WAF script. Use a separate test zone, rule reference and
+credentials. The checked-in workflow targets production.
+Interrupt setup before adding the second passkey, restart the pod and repeat
+the unrelated-client checks. Confirm identity provisioning defers, then finish
+enrollment and verify discovery, login, admin SSO and denial of Argo CD
+permissions to a non-member. Never reset a production database for this test.
 
 ## Troubleshooting
 

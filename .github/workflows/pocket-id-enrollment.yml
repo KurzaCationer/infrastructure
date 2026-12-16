@@ -1,0 +1,41 @@
+name: Pocket ID Enrollment
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Restrict for recovery, release after enrollment, or adopt an existing installation
+        required: true
+        type: choice
+        options:
+          - restrict
+          - release
+          - adopt
+      claim_uid:
+        description: Current pocket-id-data PVC UID (release and adopt)
+        type: string
+      confirmation:
+        description: After confirming admin ownership and testing both passkeys, type verified-both-passkeys (release and adopt)
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: terraform-deploy
+  cancel-in-progress: false
+
+jobs:
+  enrollment:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    uses: ./.github/workflows/terraform-layer.yml
+    with:
+      layer: identity
+      enrollment: ${{ inputs.action }}
+      claim_uid: ${{ inputs.claim_uid }}
+      confirmation: ${{ inputs.confirmation }}
+    secrets:
+      INFRASTRUCTURE_VARIABLE_TOKEN: ${{ secrets.INFRASTRUCTURE_VARIABLE_TOKEN }}
+      BWS_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
+      POCKET_OPERATOR_IP: ${{ secrets.POCKET_OPERATOR_IP }}

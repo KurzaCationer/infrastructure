@@ -69,11 +69,14 @@ Use a dedicated proxy tag if additional proxies need different access.
 Store the Hetzner Read & Write API token, SSH public key and matching unencrypted
 private key in Secrets Manager. Store the Tailscale operator OAuth client ID and
 secret as separate records. Create an identity project for generated secrets.
+Store a dedicated Cloudflare WAF token in Bitwarden with Zone Read and Zone
+WAF Edit limited to the zone serving Pocket ID. Actions resolves the zone
+from the Pocket ID HTTPRoute and the zones visible to this token.
 
 | Machine account token | Required access |
 | --- | --- |
-| `BWS_ACCESS_TOKEN` | Read cluster credentials; read/write identity project |
-| `BWS_OPERATOR_ACCESS_TOKEN` | Read operator OAuth credentials, Cloudflare token and identity project |
+| `BWS_ACCESS_TOKEN` | Read cluster credentials and Cloudflare WAF token; read/write identity project |
+| `BWS_OPERATOR_ACCESS_TOKEN` | Read operator OAuth credentials, Cloudflare DNS token and identity project |
 
 ## GitHub Actions settings
 
@@ -88,9 +91,10 @@ Configure repository Actions secrets and variables:
 | Variable | `HCLOUD_INITIALIZED` | Workflow-managed; absent or `false` until initialization succeeds |
 | Secret | `BWS_ACCESS_TOKEN` | Provisioning machine-account token |
 | Secret | `BWS_OPERATOR_ACCESS_TOKEN` | Operator machine-account token |
+| Secret | `POCKET_OPERATOR_IP` | One public IPv4 or IPv6 address used exclusively by the enrollment operator |
 | Variable | `BWS_ORGANIZATION_ID` | Organization UUID |
 | Variable | `BWS_IDENTITY_PROJECT_ID` | Identity project UUID |
-| Variable | `BWS_SECRET_IDS` | Cluster credential UUIDs; JSON below |
+| Variable | `BWS_SECRET_IDS` | Cluster credential and WAF token UUIDs, JSON below |
 | Variable | `BWS_OPERATOR_SECRET_IDS` | OAuth credential UUIDs; JSON below |
 | Variable | `BWS_OPERATOR_ACCESS_TOKEN_REVISION` | Positive integer; increment on rotation; default `1` |
 | Variable | `TS_MAGICDNS_DOMAIN` | Tailnet domain, e.g. `example-tailnet.ts.net` |
@@ -113,6 +117,7 @@ to `true` manually to bypass initialization.
 ```json
 {
   "hcloud_token": "HETZNER_TOKEN_SECRET_UUID",
+  "cf_waf_token": "CLOUDFLARE_WAF_TOKEN_SECRET_UUID",
   "ssh_public_key": "PUBLIC_KEY_SECRET_UUID",
   "ssh_private_key": "PRIVATE_KEY_SECRET_UUID"
 }
@@ -132,6 +137,10 @@ For Bitwarden EU, use `https://api.bitwarden.eu` and
 
 ## Deployment
 
+Configure the Cloudflare settings above before initialization. Reserve one
+custom WAF rule slot and keep the ExternalDNS token separate. Bootstrap checks
+the enrollment rule before installing Argo CD on a fresh cluster.
+
 Build a matching snapshot with **Hetzner Cloud Initialization** before the first
 apply. Select ARM for the current `cax21` default; non-`cax` types use x86.
 See [image builds](../terraform/cluster/hcloud-init/README.md).
@@ -150,4 +159,5 @@ GitHub retains only one pending run per concurrency group, so newer requests can
 replace pending ones; an active run is never cancelled by a new request.
 
 Complete [Pocket ID administrator enrollment](pocket-id.md#administrator-enrollment)
-immediately after first deployment, then verify [cluster and Argo CD access](access.md).
+after bootstrap. Release runs the identity layer automatically. Verify
+[cluster and Argo CD access](access.md).

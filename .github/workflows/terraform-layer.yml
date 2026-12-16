@@ -3,6 +3,13 @@ name: Terraform Layer
 on:
   workflow_call:
     inputs:
+      enrollment:
+        type: string
+        default: ''
+      claim_uid:
+        type: string
+      confirmation:
+        type: string
       layer:
         required: true
         type: string
@@ -12,6 +19,8 @@ on:
         default: apply
         type: string
     secrets:
+      POCKET_OPERATOR_IP:
+        required: false
       INFRASTRUCTURE_VARIABLE_TOKEN:
         required: true
       BWS_ACCESS_TOKEN:
@@ -130,18 +139,76 @@ jobs:
       - name: Initialize S3 backend
         run: terraform init -input=false -backend-config="bucket=$TF_STATE_BUCKET" -backend-config="region=$AWS_REGION"
       - run: terraform validate -no-color
-      - name: Wait for Pocket ID before configuring its API
-        if: inputs.layer == 'identity' && inputs.operation == 'apply'
+      - name: Prepare temporary cluster access for Pocket ID
+        if: inputs.operation == 'apply' && inputs.layer != 'cluster'
         run: |
           terraform -chdir=../cluster init -input=false -backend-config="bucket=$TF_STATE_BUCKET" -backend-config="region=$AWS_REGION"
           umask 077
-          identity_kubeconfig=$(mktemp)
-          trap 'rm -f "$identity_kubeconfig"' EXIT
-          terraform -chdir=../cluster output -raw kubeconfig > "$identity_kubeconfig"
-          export KUBECONFIG="$identity_kubeconfig"
+          terraform -chdir=../cluster output -raw kubeconfig > "$RUNNER_TEMP/pocket-kubeconfig"
+      - name: Resolve Pocket ID WAF secret reference
+        id: waf_config
+        if: inputs.operation == 'apply' && (inputs.layer == 'bootstrap' || inputs.enrollment != '')
+        run: |
+          secret_id=$(jq -er '.cf_waf_token | strings | select(test("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))' <<< "$TF_VAR_bitwarden_secret_ids")
+          echo "secret_id=$secret_id" >> "$GITHUB_OUTPUT"
+      - name: Retrieve Pocket ID WAF token from Bitwarden
+        id: waf_token
+        if: steps.waf_config.outputs.secret_id != ''
+        uses: bitwarden/sm-action@v3.0.1
+        with:
+          access_token: ${{ secrets.BWS_ACCESS_TOKEN }}
+          api_url: ${{ vars.BWS_API_URL || 'https://api.bitwarden.com' }}
+          identity_url: ${{ vars.BWS_IDENTITY_API_URL || 'https://identity.bitwarden.com' }}
+          set_env: 'false'
+          secrets: |
+            ${{ steps.waf_config.outputs.secret_id }} > CF_WAF_TOKEN
+      - name: Manage Pocket ID enrollment restriction
+        if: inputs.operation == 'apply' && (inputs.layer == 'bootstrap' || inputs.enrollment != '')
+        env:
+          KUBECONFIG: ${{ runner.temp }}/pocket-kubeconfig
+          CF_WAF_TOKEN: ${{ steps.waf_token.outputs.CF_WAF_TOKEN }}
+          POCKET_OPERATOR_IP: ${{ secrets.POCKET_OPERATOR_IP }}
+          MODE: ${{ inputs.layer == 'bootstrap' && 'bootstrap' || inputs.enrollment }}
+          CLAIM_UID: ${{ inputs.claim_uid }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+        run: |
+          : "${CF_WAF_TOKEN:?Missing Bitwarden WAF token}"
+          /usr/bin/python3 "$GITHUB_WORKSPACE/.github/scripts/pocket_waf.py" "$MODE"
+      - name: Check Pocket ID enrollment before configuring its API
+        id: pocket
+        if: inputs.layer == 'identity' && inputs.operation == 'apply' && inputs.enrollment != 'restrict'
+        env:
+          KUBECONFIG: ${{ runner.temp }}/pocket-kubeconfig
+        run: |
+          kubectl -n pocket-id wait --for=create pvc/pocket-id-data --timeout=300s --request-timeout=30s
+          claim=$(kubectl -n pocket-id get pvc pocket-id-data -o json --request-timeout=30s)
+          approved=$(python3 "$GITHUB_WORKSPACE/.github/scripts/pocket_enrollment.py" <<< "$claim")
+          if [[ "$approved" != true ]]; then
+            echo "Claim UID for enrollment: $(jq -r '.metadata.uid' <<< "$claim")" >> "$GITHUB_STEP_SUMMARY"
+            for path in setup .well-known/openid-configuration; do
+              for attempt in {1..30}; do
+                status=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 10 "https://auth.kurza.nl/$path") || status=000
+                case "$status" in
+                  403) break ;;
+                  000|5??) sleep 10 ;;
+                  *) echo "::error::Unexpected public HTTP $status on /$path. Check the enrollment restriction immediately."; exit 1 ;;
+                esac
+              done
+              if [[ "$status" != 403 ]]; then
+                echo "::error::Could not verify the enrollment restriction on /$path."
+                exit 1
+              fi
+            done
+            echo "::notice::Identity deferred until the operator verifies Pocket ID enrollment. See docs/pocket-id.md."
+            echo "deferred=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           kubectl -n pocket-id wait --for=create deployment/pocket-id --timeout=300s --request-timeout=30s
           kubectl -n pocket-id rollout status deployment/pocket-id --timeout=300s --request-timeout=30s
           curl --fail --silent --show-error --output /dev/null --connect-timeout 10 --max-time 20 --retry 20 --retry-delay 10 --retry-all-errors https://auth.kurza.nl/.well-known/openid-configuration
+      - name: Remove temporary cluster access
+        if: always() && inputs.operation == 'apply' && inputs.layer != 'cluster'
+        run: rm -f "$RUNNER_TEMP/pocket-kubeconfig"
       - name: Create short-lived node enrollment key using federation
         id: enrollment
         if: inputs.layer == 'cluster'
@@ -150,6 +217,7 @@ jobs:
           TS_NODE_AUDIENCE: ${{ vars.TS_NODE_AUDIENCE }}
         run: python3 "$GITHUB_WORKSPACE/.github/scripts/tailscale_enrollment.py" create
       - name: Plan
+        if: inputs.enrollment != 'restrict' && steps.pocket.outputs.deferred != 'true'
         env:
           OPERATION: ${{ inputs.operation }}
         run: |
@@ -159,6 +227,7 @@ jobs:
           fi
           terraform plan "${plan_args[@]}" -input=false -no-color -lock-timeout=5m -out=deployment.tfplan
       - name: Apply saved plan
+        if: inputs.enrollment != 'restrict' && steps.pocket.outputs.deferred != 'true'
         run: terraform apply -input=false -no-color -lock-timeout=5m deployment.tfplan
       - name: Revoke node enrollment key
         if: always() && inputs.layer == 'cluster' && steps.enrollment.outputs.key_id != ''

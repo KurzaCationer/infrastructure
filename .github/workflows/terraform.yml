@@ -119,6 +119,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Test Pocket ID enrollment approval
+        run: /usr/bin/python3 -m unittest discover -s .github/scripts -p 'test_pocket*.py'
       - name: Render Kustomize and Helm manifests
         run: /usr/bin/python3 .github/scripts/check_manifests.py
 
@@ -150,6 +152,7 @@ jobs:
       INFRASTRUCTURE_VARIABLE_TOKEN: ${{ secrets.INFRASTRUCTURE_VARIABLE_TOKEN }}
       BWS_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
       BWS_OPERATOR_ACCESS_TOKEN: ${{ secrets.BWS_OPERATOR_ACCESS_TOKEN }}
+      POCKET_OPERATOR_IP: ${{ secrets.POCKET_OPERATOR_IP }}
 
   identity:
     needs: [gate, validate, bootstrap]
