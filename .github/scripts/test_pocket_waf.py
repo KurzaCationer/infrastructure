@@ -39,10 +39,16 @@ class EnrollmentWorkflow(unittest.TestCase):
         self.record.assert_called_once_with(self.claim, False)
 
     def test_interrupted_setup(self):
-        self.api.side_effect = [self.rules, {}, self.rules]
+        self.api.side_effect = [self.rules, self.rules]
         waf.run("bootstrap")
-        self.assertTrue(self.api.call_args_list[1].args[2]["enabled"])
+        self.assertEqual([call.args[0] for call in self.api.call_args_list], ["GET", "GET"])
         self.record.assert_not_called()
+
+    def test_move_existing_rule_first(self):
+        reordered = {"id": "zone", "rules": self.rules["rules"][::-1]}
+        self.api.side_effect = [reordered, {}, self.rules]
+        waf.run("bootstrap")
+        self.assertEqual(self.api.call_args_list[1].args[2]["position"], {"before": ""})
 
     def test_unverified_rule_stops_bootstrap(self):
         self.get.return_value = None
@@ -75,6 +81,7 @@ class EnrollmentWorkflow(unittest.TestCase):
         method, path, body = self.api.call_args_list[1].args
         self.assertEqual((method, path), ("PATCH", "/rulesets/zone/rules/managed"))
         self.assertFalse(body["enabled"])
+        self.assertNotIn("position", body)
         self.record.assert_called_once_with(self.claim, True)
 
     def test_replacement_claim_reactivates_rule(self):

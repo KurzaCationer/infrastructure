@@ -106,7 +106,11 @@ def configure(ruleset, enabled):
         if current:
             if current["description"] != desired["description"] or current["action"] != "block":
                 raise RuntimeError("Unexpected rule using the enrollment reference")
-            api("PATCH", path + "/" + current["id"], {**desired, "position": {"before": ""}})
+            update = desired.copy()
+            if ruleset["rules"][0] != current:
+                update["position"] = {"before": ""}
+            if any(current.get(key) != value for key, value in update.items()):
+                api("PATCH", path + "/" + current["id"], update)
         else:
             api("POST", path, {**desired, "position": {"before": ""}})
     first = api("GET", ENTRY)["rules"][0]
