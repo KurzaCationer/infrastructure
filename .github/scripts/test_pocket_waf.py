@@ -1,0 +1,128 @@
+import os
+import unittest
+from unittest.mock import patch
+
+import pocket_waf as waf
+
+
+class EnrollmentWorkflow(unittest.TestCase):
+    def setUp(self):
+        self.ip = "1.1.1.1"
+        self.enterContext(patch.dict(os.environ, POCKET_OPERATOR_IP=self.ip,
+                                     CLAIM_UID="one", GITHUB_RUN_ATTEMPT="1",
+                                     CONFIRMATION="verified-both-passkeys"))
+        self.claim = {"metadata": {"uid": "one", "resourceVersion": "23"},
+                      "status": {"phase": "Bound"}}
+        self.rule = {**waf.rule(self.ip, True), "id": "managed"}
+        self.rules = {"id": "zone", "rules": [self.rule, {"ref": "unrelated"}]}
+        self.zone = {"name": "kurza.nl", "status": "active", "id": "a" * 32}
+        self.api = self.enterContext(patch.object(waf, "api"))
+        self.get = self.enterContext(patch.object(waf, "get_claim", return_value=self.claim))
+        self.record = self.enterContext(patch.object(waf, "record"))
+        self.enterContext(patch.object(waf.subprocess, "run"))
+
+    def test_new_zone(self):
+        self.get.return_value = None
+        self.api.side_effect = [None, {}, self.rules]
+        waf.run("bootstrap")
+        method, path, body = self.api.call_args_list[1].args
+        self.assertEqual((method, path), ("POST", "/rulesets"))
+        self.assertEqual(body["rules"], [waf.rule(self.ip, True)])
+
+    def test_existing_rules_preserved(self):
+        self.api.side_effect = [{"id": "zone", "rules": [{"ref": "other"}]},
+                                {}, self.rules]
+        waf.run("restrict")
+        method, path, body = self.api.call_args_list[1].args
+        self.assertEqual((method, path), ("POST", "/rulesets/zone/rules"))
+        self.assertEqual(body["position"], {"before": ""})
+        self.record.assert_called_once_with(self.claim, False)
+
+    def test_interrupted_setup(self):
+        self.api.side_effect = [self.rules, {}, self.rules]
+        waf.run("bootstrap")
+        self.assertTrue(self.api.call_args_list[1].args[2]["enabled"])
+        self.record.assert_not_called()
+
+    def test_unverified_rule_stops_bootstrap(self):
+        self.get.return_value = None
+        self.api.side_effect = [None, {}, {"rules": [{"ref": "other"}]}]
+        with self.assertRaises(RuntimeError):
+            waf.run("bootstrap")
+
+    def test_migration(self):
+        self.api.side_effect = [None, None]
+        with self.assertRaises(RuntimeError):
+            waf.run("bootstrap")
+        waf.run("adopt")
+        self.record.assert_called_once_with(self.claim, True)
+        self.claim["metadata"]["annotations"] = {waf.APPROVAL: "one"}
+        waf.run("bootstrap")
+        self.assertEqual(self.api.call_count, 2)
+
+    def test_reject_stale_claim_or_missing_confirmation(self):
+        for key in ("CLAIM_UID", "CONFIRMATION", "GITHUB_RUN_ATTEMPT"):
+            with patch.dict(os.environ, {key: ""}):
+                self.api.side_effect = [self.rules]
+                with self.assertRaises((ValueError, RuntimeError)):
+                    waf.run("release")
+        self.record.assert_not_called()
+
+    def test_release(self):
+        disabled = {"rules": [{**self.rule, "enabled": False}]}
+        self.api.side_effect = [self.rules, {}, disabled]
+        waf.run("release")
+        method, path, body = self.api.call_args_list[1].args
+        self.assertEqual((method, path), ("PATCH", "/rulesets/zone/rules/managed"))
+        self.assertFalse(body["enabled"])
+        self.record.assert_called_once_with(self.claim, True)
+
+    def test_replacement_claim_reactivates_rule(self):
+        disabled = {"id": "zone", "rules": [{**self.rule, "enabled": False}]}
+        self.claim["metadata"]["annotations"] = {waf.APPROVAL: "previous"}
+        self.api.side_effect = [disabled, {}, self.rules]
+        waf.run("bootstrap")
+        self.assertTrue(self.api.call_args_list[1].args[2]["enabled"])
+
+    def test_discover_parent_zone(self):
+        waf.zone_id.cache_clear()
+        with patch.object(waf, "cloudflare", side_effect=[[], [self.zone]]) as lookup:
+            self.assertEqual(waf.zone_id(waf.hostname()), self.zone["id"])
+            self.assertEqual([call.args[1] for call in lookup.call_args_list],
+                             ["?name=auth.kurza.nl", "?name=kurza.nl"])
+
+    def test_delegated_zone(self):
+        waf.zone_id.cache_clear()
+        zone = {**self.zone, "name": "auth.kurza.nl"}
+        with patch.object(waf, "cloudflare", return_value=[zone]) as lookup:
+            self.assertEqual(waf.zone_id(waf.hostname()), zone["id"])
+            lookup.assert_called_once_with("GET", "?name=auth.kurza.nl")
+
+    def test_reject_unavailable_or_ambiguous_zone(self):
+        for result in ([], [self.zone, self.zone], [{**self.zone, "status": "pending"}],
+                       [{**self.zone, "name": "example.org"}]):
+            waf.zone_id.cache_clear()
+            with patch.object(waf, "cloudflare", return_value=result):
+                with self.assertRaises((ValueError, RuntimeError)):
+                    waf.zone_id("kurza.nl")
+
+    def test_claim_changes_during_release(self):
+        self.api.side_effect = [self.rules]
+        self.get.side_effect = [self.claim, None]
+        with self.assertRaises(RuntimeError):
+            waf.run("release")
+        self.record.assert_not_called()
+        self.assertEqual(self.api.call_count, 1)
+
+    def test_restore_rule_on_conflict(self):
+        disabled = {"id": "zone", "rules": [{**self.rule, "enabled": False}]}
+        self.api.side_effect = [self.rules, {}, disabled, disabled, {}, self.rules]
+        self.record.side_effect = RuntimeError("claim changed")
+        with self.assertRaisesRegex(RuntimeError, "claim changed"):
+            waf.run("release")
+        self.assertTrue(self.api.call_args_list[-2].args[2]["enabled"])
+
+    def test_invalid_operator(self):
+        for address in ("", "10.0.0.1", "1.1.1.1/24", "1.1.1.1 or true"):
+            with self.assertRaises(ValueError):
+                waf.rule(address, True)
