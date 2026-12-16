@@ -76,9 +76,9 @@ Configure Argo CD read credentials if that repository is private.
 
 ## Destroy
 
-Export or retire persistent application data and
-[retire the Pocket ID encryption key](pocket-id-encryption-key.md#retirement)
-before teardown.
+Export any persistent application data you need before teardown. To restore
+Pocket ID, also save its [encryption key](pocket-id-encryption-key.md#retirement)
+before bootstrap deletes it.
 
 Run **Terraform Destroy** on the default branch with confirmation input `destroy`.
 Keep deployment credentials and tailnet access available. Destruction runs

@@ -21,7 +21,7 @@ key and data.
 
 ## Retirement
 
-Bootstrap destroy is blocked by `prevent_destroy` on the encryption-key resource.
-Export or retire the Pocket ID data before removing that protection and running
-[teardown](operations.md#destroy). Removing protection allows deletion of the
-Bitwarden record.
+Bootstrap destroy deletes the Bitwarden record and the Pocket ID namespace,
+including the database volume claim. The volume's reclaim policy determines
+whether Kubernetes deletes the underlying disk. If you need to restore Pocket ID,
+save both the database and its matching key before [teardown](operations.md#destroy).

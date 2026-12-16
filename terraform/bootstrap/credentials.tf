@@ -47,10 +47,6 @@ resource "bitwarden-secrets_secret" "pocket_id_encryption" {
   project_id = var.bitwarden_identity_project_id
   length     = 64
   special    = false
-
-  lifecycle {
-    prevent_destroy = true
-  }
 }
 
 resource "bitwarden-secrets_secret" "pocket_id_api" {
