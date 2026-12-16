@@ -98,11 +98,11 @@
   "separateMajorMinor": false,
   "packageRules": [
     {
-      "description": "Upgrade Packer CLI together with the verified hcloud-init bundle",
+      "description": "Keep Packer within the Kube-Hetzner image bundle's supported range",
       "matchManagers": ["github-actions"],
       "matchFileNames": [".github/workflows/hcloud-init.yml"],
       "matchDepNames": ["packer", "hashicorp/packer"],
-      "enabled": false
+      "allowedVersions": ">=1.16.0 <2.0.0"
     },
     {
       "description": "Review Pocket ID and provider major upgrades together before deployment",
