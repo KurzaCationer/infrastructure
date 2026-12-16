@@ -7,7 +7,7 @@ Terraform deployment automatically. Configure `INFRASTRUCTURE_VARIABLE_TOKEN`
 as described in [setup](../../../docs/setup.md#github-actions-settings).
 Local Packer builds do not change the GitHub deployment gate.
 
-For local builds, install Packer **1.16.0**, Bash, `curl`, `unzip` and
+For local builds, install a stable Packer **1.x** release (at least **1.16.0**), Bash, `curl`, `unzip` and
 `sha256sum`, then export `HCLOUD_TOKEN`. From the repository root:
 
 ```sh
@@ -26,12 +26,13 @@ leftover servers after failed builds. Rebuilding images does not replace nodes.
 
 ## Bundle maintenance
 
-The bundle is vendored from Kube-Hetzner v3.2.1; its license is in
+The bundle is vendored from Kube-Hetzner v3.3.0; its license is in
 [LICENSE.kube-hetzner](LICENSE.kube-hetzner).
 
 Update templates, [signing keys](keys/README.md), verification scripts and
 `security-bundle.sha256` together with the pinned module version.
 Preserve the legacy MicroOS template for bundle verification.
+Keep the Packer range in `renovate.json` aligned with both templates and the installer.
 
 From this directory:
 
