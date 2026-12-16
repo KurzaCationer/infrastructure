@@ -6,3 +6,4 @@ resources:
   - applications/external-dns.yaml
   - applications/external-dns-melanie.yaml
   - applications/pocket-id.yaml
+  - applications/showcase-portfolio.yaml
