@@ -93,7 +93,7 @@ resource "helm_release" "tailscale_operator" {
   namespace  = kubernetes_namespace_v1.tailscale.metadata[0].name
   repository = "https://pkgs.tailscale.com/helmcharts"
   chart      = "tailscale-operator"
-  version    = "1.106.5"
+  version    = "1.106.6"
   atomic     = true
   timeout    = 600
 
@@ -126,7 +126,7 @@ resource "helm_release" "argocd" {
   create_namespace = true
   repository       = "https://argoproj.github.io/argo-helm"
   chart            = "argo-cd"
-  version          = "10.20.9"
+  version          = "10.20.12"
   atomic           = true
   timeout          = 900
 

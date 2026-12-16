@@ -18,12 +18,12 @@ provider "hcloud" {
 
 locals {
   gateway_api_version    = "v1.6.3"
-  tailscale_node_version = "1.106.5"
+  tailscale_node_version = "1.106.6"
 }
 
 module "cluster" {
   source  = "kube-hetzner/kube-hetzner/hcloud"
-  version = "3.2.1"
+  version = "3.3.0"
 
   providers = {
     hcloud = hcloud
