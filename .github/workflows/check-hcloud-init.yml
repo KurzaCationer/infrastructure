@@ -1,0 +1,26 @@
+name: Check Hetzner image bundle
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/hcloud-init.yml
+      - .github/workflows/check-hcloud-init.yml
+      - .github/scripts/check_hcloud_init.py
+      - terraform/cluster/hcloud-init/**
+      - renovate.json
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: python3 .github/scripts/check_hcloud_init.py
+      - working-directory: terraform/cluster/hcloud-init
+        run: |
+          bash -n build.sh
+          sha256sum --strict --check security-bundle.sha256
