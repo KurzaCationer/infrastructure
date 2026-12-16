@@ -19,6 +19,13 @@ merge after checks pass. Other version updates share a manual review PR.
 Lock file maintenance can run separately. Renovate commits and PR titles use
 `chore(deps):`. Preserve the title when squashing a manual PR.
 
+When Renovate changes the kube-hetzner version, **Refresh Renovate Terraform
+lock** runs `terraform init -backend=false -upgrade` in the cluster layer.
+Review all provider changes in the resulting lock file commit. GitHub may ask
+you to **Approve workflows to run** on that commit. Renovate ignores the
+Actions bot as a contributor so it can still rebase the branch. To retry on
+the open infrastructure dependencies PR, run the workflow manually on `main`.
+
 Renovate tracks `tailscale_node_version` in `terraform/cluster/main.tf` separately
 from the operator chart and CI client. The pin controls cloud-init and existing
 nodes. A change to the pin, node ID or updater triggers the cluster apply to

@@ -8,6 +8,7 @@
   "automergeType": "pr",
   "automergeStrategy": "rebase",
   "rebaseWhen": "behind-base-branch",
+  "gitIgnoredAuthors": ["41898282+github-actions[bot]@users.noreply.github.com"],
   "semanticCommits": "enabled",
   "semanticCommitType": "chore",
   "semanticCommitScope": "deps",
@@ -60,7 +61,8 @@
     {
       "customType": "regex",
       "managerFilePatterns": [
-        ".github/workflows/terraform*.yml"
+        ".github/workflows/terraform*.yml",
+        ".github/workflows/renovate-locks.yml"
       ],
       "matchStrings": [
         "terraform_version:\\s*'(?<currentValue>\\d+\\.\\d+\\.\\d+)'"
