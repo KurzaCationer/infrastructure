@@ -76,6 +76,32 @@ extraObjects:
       - kind: ServiceAccount
         name: argocd-tailscale-cleanup
         namespace: argocd
+  # Use the projected token without embedding credentials in Helm values.
+  - apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: argocd-tailscale-cleanup
+      namespace: argocd
+    data:
+      config: |
+        apiVersion: v1
+        kind: Config
+        clusters:
+          - name: local
+            cluster:
+              server: https://kubernetes.default.svc
+              certificate-authority: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+        users:
+          - name: cleanup
+            user:
+              tokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+        contexts:
+          - name: cleanup
+            context:
+              cluster: local
+              user: cleanup
+              namespace: argocd
+        current-context: cleanup
   - apiVersion: batch/v1
     kind: Job
     metadata:
@@ -91,24 +117,44 @@ extraObjects:
         spec:
           serviceAccountName: argocd-tailscale-cleanup
           restartPolicy: Never
+          volumes:
+            - name: kubeconfig
+              configMap:
+                name: argocd-tailscale-cleanup
           # Wait for controller cleanup before Terraform removes the operator.
           initContainers:
             - name: delete-root-application
               image: registry.k8s.io/kubectl:v1.38.0
-              command: [kubectl]
+              command: [kubectl, --kubeconfig=/etc/cleanup/config]
+              volumeMounts:
+                - name: kubeconfig
+                  mountPath: /etc/cleanup
+                  readOnly: true
               args: [delete, application.argoproj.io, infrastructure, --namespace=argocd, --ignore-not-found=true, --wait=true, --timeout=300s, --request-timeout=30s]
             - name: delete-ingress
               image: registry.k8s.io/kubectl:v1.38.0
-              command: [kubectl]
+              command: [kubectl, --kubeconfig=/etc/cleanup/config]
+              volumeMounts:
+                - name: kubeconfig
+                  mountPath: /etc/cleanup
+                  readOnly: true
               args: [delete, ingress, argocd, --namespace=argocd, --ignore-not-found=true, --wait=true, --timeout=120s, --request-timeout=30s]
             - name: delete-proxygroup
               image: registry.k8s.io/kubectl:v1.38.0
-              command: [kubectl]
+              command: [kubectl, --kubeconfig=/etc/cleanup/config]
+              volumeMounts:
+                - name: kubeconfig
+                  mountPath: /etc/cleanup
+                  readOnly: true
               args: [delete, proxygroup.tailscale.com, argocd-ingress, --ignore-not-found=true, --wait=true, --timeout=120s, --request-timeout=30s]
           containers:
             - name: delete-proxyclass
               image: registry.k8s.io/kubectl:v1.38.0
-              command: [kubectl]
+              command: [kubectl, --kubeconfig=/etc/cleanup/config]
+              volumeMounts:
+                - name: kubeconfig
+                  mountPath: /etc/cleanup
+                  readOnly: true
               args: [delete, proxyclass.tailscale.com, argocd-ingress, --ignore-not-found=true, --wait=true, --timeout=120s, --request-timeout=30s]
   - apiVersion: tailscale.com/v1alpha1
     kind: ProxyClass
