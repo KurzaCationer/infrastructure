@@ -71,5 +71,8 @@ resource "kubernetes_secret_v1" "public_bitwarden_auth" {
   data_wo_revision = var.bitwarden_operator_access_token_revision
   type             = "Opaque"
 
-  depends_on = [kubernetes_namespace_v1.external_dns]
+  depends_on = [
+    kubernetes_namespace_v1.external_dns,
+    kubernetes_namespace_v1.external_dns_melanie,
+  ]
 }
