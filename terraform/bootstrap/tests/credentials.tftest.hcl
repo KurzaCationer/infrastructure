@@ -50,10 +50,13 @@ variables {
 }
 
 run "fresh_credentials" {
-  command = plan
+  command = apply
 
   assert {
     condition = (
+      kubernetes_secret_v1.bitwarden_auth.data_wo_revision == 1 &&
+      kubernetes_secret_v1.identity_bitwarden_auth.data_wo_revision == 1 &&
+      alltrue([for secret in kubernetes_secret_v1.public_bitwarden_auth : secret.data_wo_revision == 1]) &&
       kubernetes_secret_v1.bitwarden_auth.metadata[0].namespace == "tailscale" &&
       kubernetes_secret_v1.identity_bitwarden_auth.metadata[0].namespace == "pocket-id" &&
       toset([for secret in kubernetes_secret_v1.public_bitwarden_auth : secret.metadata[0].namespace]) == toset(["cert-manager", "external-dns", "external-dns-melanie"])
@@ -63,7 +66,7 @@ run "fresh_credentials" {
 }
 
 run "rotate_credentials" {
-  command = plan
+  command = apply
   variables {
     bitwarden_operator_access_token          = "local-rotated-token"
     bitwarden_operator_access_token_revision = 2
@@ -77,6 +80,38 @@ run "rotate_credentials" {
     )
     error_message = "One operator-token revision must rotate all five auth Secrets."
   }
+}
+
+run "invalid_organization" {
+  command = plan
+  variables {
+    bitwarden_organization_id = "invalid"
+  }
+  expect_failures = [var.bitwarden_organization_id]
+}
+
+run "null_organization" {
+  command = plan
+  variables {
+    bitwarden_organization_id = null
+  }
+  expect_failures = [var.bitwarden_organization_id]
+}
+
+run "invalid_domain" {
+  command = plan
+  variables {
+    tailscale_magicdns_domain = "test-.ts.net"
+  }
+  expect_failures = [var.tailscale_magicdns_domain]
+}
+
+run "null_domain" {
+  command = plan
+  variables {
+    tailscale_magicdns_domain = null
+  }
+  expect_failures = [var.tailscale_magicdns_domain]
 }
 
 run "generated_identity_secrets" {

@@ -24,6 +24,10 @@ runs:
         terraform validate -no-color
         if [[ "$LAYER" == cluster ]]; then
           bash tests/update-tailscale.sh
-        elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+        fi
+        if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
           terraform test -no-color
+          if [[ "$LAYER" == bootstrap ]]; then
+            python3 tests/credentials_graph.py
+          fi
         fi

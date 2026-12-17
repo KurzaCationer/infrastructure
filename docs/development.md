@@ -42,7 +42,8 @@ binaries on local health failure. If SSH drops, verify `tailscale status` and
 expanding to multiple nodes because Terraform can update them concurrently.
 
 PR checks validate affected Terraform layers and their dependents. They run
-mocked bootstrap and identity tests when selected. The manifests check runs
+mocked Terraform tests for each selected layer and check the bootstrap
+dependency graph when bootstrap is selected. The manifests check runs
 workflow and backup tests, builds Kustomize resources and renders the Argo CD
 applications' Helm charts and local credentials chart. To repeat the rendering check, run
 `python3 .github/scripts/check_manifests.py` with PyYAML, kubectl and Helm.
@@ -103,6 +104,11 @@ Set:
 - `TF_VAR_tailscale_magicdns_domain`: the tailnet domain.
 - `TF_VAR_tailscale_auth_key`: a fresh key for durable `tag:kurza-cluster` nodes.
 
+Use only UUIDs in `BWS_SECRET_IDS`. Terraform checks the Hetzner token and
+SSH key references. The deployment workflow checks `cf_waf_token` separately.
+Keep credentials in environment variables. Terraform can print the entire
+offending line of a local `.tfvars.json` file on validation failure.
+
 Revoke the enrollment key after the run, including failures. Use a location in
 `eu-central` and build a snapshot matching the server architecture before apply.
 Changing architecture replaces the node.
@@ -153,8 +159,12 @@ Run from the repository root:
 terraform fmt -check -recursive terraform
 terraform -chdir=terraform/cluster init -backend=false
 terraform -chdir=terraform/cluster validate
+terraform -chdir=terraform/cluster test
 terraform -chdir=terraform/bootstrap init -backend=false
 terraform -chdir=terraform/bootstrap validate
+terraform -chdir=terraform/bootstrap test
+python3 terraform/bootstrap/tests/credentials_graph.py
 terraform -chdir=terraform/identity init -backend=false
 terraform -chdir=terraform/identity validate
+terraform -chdir=terraform/identity test
 ```

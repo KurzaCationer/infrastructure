@@ -23,7 +23,7 @@ variable "tailscale_magicdns_domain" {
   type        = string
 
   validation {
-    condition     = can(regex("^[a-z0-9-]+\\.ts\\.net$", var.tailscale_magicdns_domain))
+    condition     = can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.ts\\.net$", var.tailscale_magicdns_domain))
     error_message = "Provide the tailnet domain, for example example-tailnet.ts.net."
   }
 }
@@ -31,6 +31,11 @@ variable "tailscale_magicdns_domain" {
 variable "bitwarden_organization_id" {
   description = "Bitwarden organization UUID used by the in-cluster secrets operator."
   type        = string
+
+  validation {
+    condition     = can(regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", var.bitwarden_organization_id))
+    error_message = "Provide the Bitwarden organization UUID for the secrets operator."
+  }
 }
 
 variable "bitwarden_operator_access_token" {
