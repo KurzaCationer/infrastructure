@@ -74,6 +74,43 @@ Configure Argo CD read credentials if that repository is private.
 
 [Pocket ID](pocket-id.md) has separate enrollment, backup and recovery requirements.
 
+## Protected Terraform resources
+
+Routine applies, including Pocket ID enrollment, inspect the saved plan before
+applying it. Creation and in-place updates run unattended. Deleting or replacing
+any of these resources stops the layer and its dependents.
+
+| Layer | Protected addresses | What Git cannot restore |
+| --- | --- | --- |
+| Cluster | `module.cluster.module.control_planes[*].hcloud_server.server` | The single node and its local storage |
+| Bootstrap | `kubernetes_namespace_v1.pocket_id` | Pocket ID database claim |
+| Bootstrap | `bitwarden-secrets_secret.pocket_id_encryption`, `bitwarden-secrets_secret.pocket_id_api` | Generated Pocket ID keys |
+| Identity | `pocketid_group.argocd_admins`, `pocketid_client.argocd`, `bitwarden-secrets_secret.argocd_client` | Group memberships and OIDC credentials |
+
+Terraform can still replace deployment triggers and recreate the Kubernetes
+copies of the OIDC settings. The check cannot prevent out-of-band deletion,
+data loss from in-place changes or a missing resource being created from scratch.
+CI stops if inspection fails. Plan JSON stays in memory and CI suppresses plan
+and apply output, including provider errors. Reproduce failures privately with
+the [local inputs and commands](development.md#commands).
+
+### Intentional replacement
+
+1. Schedule downtime. Pause automatic applies by setting `HCLOUD_INITIALIZED`
+   to `false`, wait for active workflows to finish and coordinate a freeze on
+   initialization, enrollment and destroy. Local commands do not hold the Actions lock.
+2. Verify [off-cluster backups and recovery](pocket-id.md#verify-recovery-before-maintenance),
+   including the matching key. Keep console and local Argo CD admin access.
+3. From a trusted checkout, create a private saved plan for the affected layer
+   using the local commands. Review it with `terraform show deployment.tfplan`
+   in that layer. Stop on any unexpected change. Apply only that reviewed file.
+   Keep plans out of logs and Git and remove them after use.
+4. Restore data and access as needed, verify the cluster and Pocket ID login,
+   then set `HCLOUD_INITIALIZED` back to `true` if previously enabled. Run
+   **Terraform Apply** on `main` to reconcile all layers.
+
+Only the separate confirmed teardown below uses a destroy plan and skips this check.
+
 ## Destroy
 
 Export any persistent application data you need before teardown. To restore

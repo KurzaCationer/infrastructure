@@ -119,8 +119,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Test Pocket ID enrollment approval
-        run: /usr/bin/python3 -m unittest discover -s .github/scripts -p 'test_pocket*.py'
+      - name: Test infrastructure workflows
+        run: /usr/bin/python3 -m unittest discover -s .github/scripts
       - name: Test Pocket ID backup and restore
         run: /usr/bin/python3 -m unittest discover -s scripts/tests -p 'test_pocket*.py'
       - name: Render Kustomize and Helm manifests

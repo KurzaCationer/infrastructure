@@ -218,19 +218,11 @@ jobs:
           TS_NODE_CLIENT_ID: ${{ vars.TS_NODE_CLIENT_ID }}
           TS_NODE_AUDIENCE: ${{ vars.TS_NODE_AUDIENCE }}
         run: python3 "$GITHUB_WORKSPACE/.github/scripts/tailscale_enrollment.py" create
-      - name: Plan
+      - name: Plan, check and apply the saved plan
         if: inputs.enrollment != 'restrict' && steps.pocket.outputs.deferred != 'true'
         env:
           OPERATION: ${{ inputs.operation }}
-        run: |
-          plan_args=()
-          if [[ "$OPERATION" == 'destroy' ]]; then
-            plan_args+=(-destroy)
-          fi
-          terraform plan "${plan_args[@]}" -input=false -no-color -lock-timeout=5m -out=deployment.tfplan
-      - name: Apply saved plan
-        if: inputs.enrollment != 'restrict' && steps.pocket.outputs.deferred != 'true'
-        run: terraform apply -input=false -no-color -lock-timeout=5m deployment.tfplan
+        run: python3 "$GITHUB_WORKSPACE/.github/scripts/terraform_apply.py"
       - name: Revoke node enrollment key
         if: always() && inputs.layer == 'cluster' && steps.enrollment.outputs.key_id != ''
         env:
