@@ -15,7 +15,7 @@ on:
         required: true
         type: string
       operation:
-        description: Terraform operation (apply or destroy)
+        description: Terraform operation (apply, preflight or destroy)
         required: false
         default: apply
         type: string
@@ -43,7 +43,7 @@ jobs:
          (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
           github.event.workflow_run.head_branch == github.event.repository.default_branch &&
           github.event.workflow_run.head_repository.full_name == github.repository))) ||
-       (inputs.operation == 'destroy' && github.event_name == 'workflow_dispatch'))
+       ((inputs.operation == 'preflight' || inputs.operation == 'destroy') && github.event_name == 'workflow_dispatch'))
     runs-on: ubuntu-latest
     # Keep provisioning within the one-hour enrollment-key lifetime.
     timeout-minutes: 50
@@ -87,25 +87,42 @@ jobs:
         with:
           terraform_version: '1.17.3'
           terraform_wrapper: false
-      - name: Check configuration
+      - name: Check operation and backend configuration
         env:
           LAYER: ${{ inputs.layer }}
           OPERATION: ${{ inputs.operation }}
-          TS_CLIENT_ID: ${{ vars.TS_CLIENT_ID }}
-          TS_AUDIENCE: ${{ vars.TS_AUDIENCE }}
-          TS_NODE_CLIENT_ID: ${{ vars.TS_NODE_CLIENT_ID }}
-          TS_NODE_AUDIENCE: ${{ vars.TS_NODE_AUDIENCE }}
         run: |
           case "$LAYER" in
             cluster|bootstrap|identity) ;;
             *) echo 'Unsupported Terraform layer.' >&2; exit 1 ;;
           esac
           case "$OPERATION" in
-            apply|destroy) ;;
+            apply|preflight|destroy) ;;
             *) echo 'Unsupported Terraform operation.' >&2; exit 1 ;;
           esac
           : "${AWS_REGION:?Set the AWS_REGION repository variable.}"
           : "${TF_STATE_BUCKET:?Set the TF_STATE_BUCKET repository variable.}"
+      - name: Authenticate to AWS with OIDC
+        uses: aws-actions/configure-aws-credentials@v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_IAM_ROLE }}
+          aws-region: ${{ vars.AWS_REGION }}
+          allowed-account-ids: '154009488279'
+      - name: Initialize S3 backend
+        run: terraform init -input=false -backend-config="bucket=$TF_STATE_BUCKET" -backend-config="region=$AWS_REGION"
+      - name: Check for remaining managed resources
+        id: state
+        if: inputs.operation != 'apply'
+        run: python3 "$GITHUB_WORKSPACE/.github/scripts/terraform_apply.py" check-state
+      - name: Check provider configuration
+        if: &active steps.state.outputs.populated != 'false'
+        env:
+          LAYER: ${{ inputs.layer }}
+          TS_CLIENT_ID: ${{ vars.TS_CLIENT_ID }}
+          TS_AUDIENCE: ${{ vars.TS_AUDIENCE }}
+          TS_NODE_CLIENT_ID: ${{ vars.TS_NODE_CLIENT_ID }}
+          TS_NODE_AUDIENCE: ${{ vars.TS_NODE_AUDIENCE }}
+        run: |
           : "${TF_VAR_tailscale_magicdns_domain:?Set the TS_MAGICDNS_DOMAIN repository variable.}"
           : "${TS_CLIENT_ID:?Set the TS_CLIENT_ID repository variable.}"
           : "${TS_AUDIENCE:?Set the TS_AUDIENCE repository variable.}"
@@ -125,22 +142,16 @@ jobs:
             : "${BW_ACCESS_TOKEN:?Set the BWS_ACCESS_TOKEN repository secret.}"
             : "${BW_ORGANIZATION_ID:?Set the BWS_ORGANIZATION_ID repository variable.}"
           fi
-      - name: Authenticate to AWS with OIDC
-        uses: aws-actions/configure-aws-credentials@v6.3.3
-        with:
-          role-to-assume: ${{ vars.AWS_IAM_ROLE }}
-          aws-region: ${{ vars.AWS_REGION }}
-          allowed-account-ids: '154009488279'
       - name: Connect to the tailnet for private SSH and Kubernetes access
+        if: *active
         uses: tailscale/github-action@v4
         with:
           version: '1.106.6'
           oauth-client-id: ${{ vars.TS_CLIENT_ID }}
           audience: ${{ vars.TS_AUDIENCE }}
           tags: tag:ci
-      - name: Initialize S3 backend
-        run: terraform init -input=false -backend-config="bucket=$TF_STATE_BUCKET" -backend-config="region=$AWS_REGION"
-      - run: terraform validate -no-color
+      - if: *active
+        run: terraform validate -no-color
       - name: Prepare temporary cluster access for Pocket ID
         if: inputs.operation == 'apply' && inputs.layer != 'cluster'
         run: |
@@ -217,13 +228,24 @@ jobs:
         run: rm -f "$RUNNER_TEMP/pocket-kubeconfig"
       - name: Create short-lived node enrollment key using federation
         id: enrollment
-        if: inputs.layer == 'cluster'
+        if: inputs.layer == 'cluster' && inputs.operation != 'preflight' && steps.state.outputs.populated != 'false'
         env:
           TS_NODE_CLIENT_ID: ${{ vars.TS_NODE_CLIENT_ID }}
           TS_NODE_AUDIENCE: ${{ vars.TS_NODE_AUDIENCE }}
         run: python3 "$GITHUB_WORKSPACE/.github/scripts/tailscale_enrollment.py" create
+      - name: Check destroy access without applying
+        id: preflight
+        if: inputs.operation == 'preflight' && steps.state.outputs.populated != 'false'
+        env:
+          OPERATION: preflight
+          # A destroy plan requires a nonempty module input but enrolls no nodes.
+          TF_VAR_tailscale_auth_key: unused-for-destroy-preflight
+        run: python3 "$GITHUB_WORKSPACE/.github/scripts/terraform_apply.py"
       - name: Plan, check and apply the saved plan
-        if: inputs.enrollment != 'restrict' && steps.pocket.outputs.deferred != 'true'
+        id: apply
+        if: >-
+          inputs.operation != 'preflight' && steps.state.outputs.populated != 'false' &&
+          inputs.enrollment != 'restrict' && steps.pocket.outputs.deferred != 'true'
         env:
           OPERATION: ${{ inputs.operation }}
         run: python3 "$GITHUB_WORKSPACE/.github/scripts/terraform_apply.py"

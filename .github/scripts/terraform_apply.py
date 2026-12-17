@@ -1,4 +1,4 @@
-"""Plan and apply privately, inspecting the saved plan before routine applies."""
+"""Check teardown readiness and run private Terraform plans and applies."""
 
 import json
 import os
@@ -52,16 +52,39 @@ def terraform(command, *args):
     try:
         return subprocess.run(
             ["terraform", command, *args], check=True, stderr=subprocess.DEVNULL,
-            stdout=subprocess.PIPE if command == "show" else subprocess.DEVNULL,
+            stdout=subprocess.PIPE if command in ("show", "state") else subprocess.DEVNULL,
         ).stdout
     except (OSError, subprocess.CalledProcessError):
         sys.exit(f"Terraform {command} failed. Reproduce privately to inspect diagnostics.")
 
 
+def has_managed_resources():
+    # A successful pull prints nothing for an absent state. Data sources can
+    # survive the last managed instance and need no provider access to remove.
+    raw = terraform("state", "pull")
+    if raw == b"":
+        return False
+    try:
+        state = json.loads(raw)
+        if state["version"] != 4 or not isinstance(state["resources"], list):
+            raise ValueError
+        for resource in state["resources"]:
+            if resource["mode"] not in ("managed", "data") or not isinstance(resource["instances"], list):
+                raise ValueError
+            if resource["mode"] == "managed" and resource["instances"]:
+                return True
+        return False
+    except (ValueError, KeyError, TypeError, RecursionError):
+        sys.exit("Cannot inspect Terraform state. Teardown blocked.")
+
+
 def run(operation):
+    os.umask(0o077)
+    if operation == "preflight":
+        terraform("plan", "-destroy", "-refresh=true", *OPTIONS)
+        return
     if operation not in ("apply", "destroy"):
         sys.exit("Unsupported Terraform operation.")
-    os.umask(0o077)
     mode = ["-destroy"] if operation == "destroy" else []
     terraform("plan", *mode, *OPTIONS, f"-out={PLAN}")
     if operation == "apply":
@@ -73,4 +96,11 @@ def run(operation):
 
 
 if __name__ == "__main__":
-    run(os.environ["OPERATION"])
+    if sys.argv[1:] == ["check-state"]:
+        populated = has_managed_resources()
+        if not populated:
+            print("No managed instances in this layer. Skipping teardown and provider access.")
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            print(f"populated={str(populated).lower()}", file=output)
+    else:
+        run(os.environ["OPERATION"])

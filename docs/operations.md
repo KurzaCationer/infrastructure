@@ -113,23 +113,61 @@ Only the separate confirmed teardown below uses a destroy plan and skips this ch
 
 ## Destroy
 
-Export any persistent application data you need before teardown. To restore
-Pocket ID, also save its [encryption key](pocket-id-encryption-key.md#retirement)
-before bootstrap deletes it.
+Export persistent application data and stop writes before teardown. Bootstrap
+deletes the Pocket ID namespace, database claim and [Bitwarden encryption
+key](pocket-id-encryption-key.md#retirement). Keep the state bucket, deployment
+credentials, tailnet and `INFRASTRUCTURE_VARIABLE_TOKEN` available throughout.
 
-Run **Terraform Destroy** on the default branch with confirmation input `destroy`.
-Keep deployment credentials and tailnet access available. Destruction runs
-**identity → bootstrap → cluster**; Pocket ID must remain reachable until identity
-finishes. For manual teardown, skip identity only if its state is empty.
+Run **Terraform Destroy** on the default branch. Type `destroy` in
+`confirmation` and enter one of these values in `recovery`.
 
-Before teardown, the workflow sets `HCLOUD_INITIALIZED=destroying`, blocking
-applies and new initialization while allowing destroy retries. Once all three
-layers succeed, it sets the variable to `false`. Pushes and manual applies then
-remain disabled until **Hetzner Cloud Initialization** succeeds again.
+- `verified` confirms you [verified an encrypted off-cluster backup and its
+  matching key](pocket-id.md#verify-recovery-before-maintenance) and can
+  retrieve the passphrase. Keep the receipt and recovery material private.
+- `retire` explicitly accepts permanent loss of Pocket ID data and keys.
+  Use this only for intentional retirement, including an unused installation.
 
-If teardown fails or is cancelled, leave `destroying` in place and retry
-**Terraform Destroy**. If only the final variable update fails, rerun failed jobs
-to complete it. Keep `INFRASTRUCTURE_VARIABLE_TOKEN` valid throughout teardown.
+The workflow takes your word for the backup check. Never enter a passphrase,
+key or archive in Actions. Both choices require the same access checks.
+
+### Before destruction starts
+
+Under the deployment lock, the workflow reads each layer's state and runs
+`terraform plan -destroy -refresh=true` for layers with managed instances.
+These checks use the deployment providers without saving or applying plans.
+They test read access and cannot guarantee later deletes will succeed.
+Provider output stays private. An unreadable state or failed check stops the
+run with the gate unchanged. Reproduce the failing plan privately using the
+[local inputs](development.md#inputs). After correcting the problem, dispatch
+a new run or rerun **all** jobs so every check runs under the same lock.
+
+If identity still manages Pocket ID resources, the runner needs the public
+API until identity finishes. Check [service health](pocket-id.md#troubleshooting),
+DNS, TLS, the provisioning key and Cloudflare. If enrollment blocks the
+runner, complete enrollment or recovery and [release the verified
+installation](pocket-id.md#administrator-enrollment) while the gate is still
+`true`. Never expose an unclaimed installation. If the API must stay restricted,
+postpone teardown or remove identity from an authorized operator host using a
+privately reviewed destroy plan under a deployment freeze. Verify its state is
+empty before resuming the workflow. Do not discard state to bypass a failed check.
+
+### Interrupted teardown
+
+After all checks pass, `HCLOUD_INITIALIZED=destroying` blocks applies,
+initialization and enrollment. Each layer rechecks the gate and state in
+**identity → bootstrap → cluster** order. If interrupted, leave `destroying`
+in place. Repair access to any remaining resources from an authorized host.
+Normal enrollment is unavailable at this point. Restore API connectivity
+or finish the affected layer privately under the same freeze before retrying.
+Do not run local changes alongside Actions.
+
+Dispatch **Terraform Destroy** again with the same confirmations. Empty layers
+skip provider access, so a completed identity layer no longer needs Pocket ID
+or Kubernetes. Only after all three layers succeed does the workflow write
+`false`. If that write fails, check the live variable. If still `destroying`,
+repair token access and rerun the failed final job. If already `false`,
+verify the empty states before considering teardown complete. Applies remain
+disabled until **Hetzner Cloud Initialization** succeeds again.
 
 If Argo CD cleanup fails, inspect its Job logs in `argocd` before retrying.
 Keep the Tailscale operator running until its resources are removed.

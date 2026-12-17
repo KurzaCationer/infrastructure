@@ -89,6 +89,38 @@ class SavedPlanTests(unittest.TestCase):
                                 subprocess.CalledProcessError(1, ["private-value"])]
         self.blocked(plan())
 
+    def test_destroy_state_counts_only_managed_instances_including_modules(self):
+        data = {"mode": "data", "instances": [{"attributes": {"token": "private-value"}}]}
+        managed = {"mode": "managed", "module": "module.cluster", "instances": []}
+        for resources, expected in (([], False), ([data, managed], False),
+                                    ([data, dict(managed, instances=[{}])], True)):
+            self.cli.return_value.stdout = json.dumps({"version": 4, "resources": resources})
+            self.assertEqual(terraform_apply.has_managed_resources(), expected)
+        self.cli.return_value.stdout = b""
+        self.assertFalse(terraform_apply.has_managed_resources())
+        self.assertEqual(self.cli.call_args.args[0], ["terraform", "state", "pull"])
+        self.assertEqual(self.cli.call_args.kwargs["stderr"], subprocess.DEVNULL)
+        self.assertEqual(self.cli.call_args.kwargs["stdout"], subprocess.PIPE)
+
+    def test_failed_or_unknown_state_is_never_empty(self):
+        for raw in (b"private-value", b"{}", b'{"version":5,"resources":[]}',
+                    b'{"version":4,"resources":[{"mode":"managed"}]}'):
+            self.cli.return_value.stdout = raw
+            with self.assertRaisesRegex(SystemExit, "Cannot inspect Terraform state"):
+                terraform_apply.has_managed_resources()
+        self.cli.side_effect = subprocess.CalledProcessError(1, ["private-value"])
+        with self.assertRaisesRegex(SystemExit, "Terraform state failed"):
+            terraform_apply.has_managed_resources()
+
+    def test_preflight_refreshes_without_saving_or_applying_a_plan(self):
+        terraform_apply.run("preflight")
+        self.assertEqual(self.commands(), ["plan"])
+        command = self.cli.call_args.args[0]
+        self.assertIn("-destroy", command)
+        self.assertIn("-refresh=true", command)
+        self.assertFalse(any(arg.startswith("-out") for arg in command))
+        self.assertEqual(self.cli.call_args.kwargs["stdout"], subprocess.DEVNULL)
+
     def test_destroy_always_plans_destroy(self):
         terraform_apply.run("destroy")
         self.assertEqual(self.commands(), ["plan", "apply"])
