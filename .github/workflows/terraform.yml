@@ -98,5 +98,11 @@ jobs:
         run: /usr/bin/python3 -m unittest discover -s .github/scripts
       - name: Test Pocket ID backup and restore
         run: /usr/bin/python3 -m unittest discover -s scripts/tests -p 'test_pocket*.py'
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: '1.17.3'
+          terraform_wrapper: false
+      - name: Initialize mocked bootstrap providers
+        run: terraform -chdir=terraform/bootstrap init -backend=false -input=false -lockfile=readonly
       - name: Render Kustomize and Helm manifests
         run: /usr/bin/python3 .github/scripts/check_manifests.py

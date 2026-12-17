@@ -12,4 +12,3 @@ env:
 fullnameOverride: external-dns-melanie
 rbac:
   create: true
-  clusterRoleName: external-dns-melanie

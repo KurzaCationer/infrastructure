@@ -25,7 +25,11 @@ def hostname():
 
     manifest = Path(__file__).resolve().parents[2] / "argocd/workloads/pocket-id/resources.yaml"
     with manifest.open(encoding="utf-8") as stream:
-        resources = {doc["kind"]: doc["spec"] for doc in yaml.safe_load_all(stream) if doc}
+        return manifest_hostname(yaml.safe_load_all(stream))
+
+
+def manifest_hostname(documents):
+    resources = {doc["kind"]: doc["spec"] for doc in documents if doc}
     host, = resources["HTTPRoute"]["hostnames"]
     containers = resources["Deployment"]["template"]["spec"]["containers"]
     url, = [item["value"] for c in containers if c["name"] == "pocket-id"

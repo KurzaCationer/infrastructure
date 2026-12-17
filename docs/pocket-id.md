@@ -181,8 +181,11 @@ Keep a working local Argo CD admin session during upgrades and recovery.
 ## Hostname changes
 
 Passkeys are tied to the Pocket ID hostname. Choose it before enrolling users.
-A hostname change must update the workload's `APP_URL` and HTTPRoute, the bootstrap
-`pocket_id` output, the workflow discovery check, the ingress validation check,
-and public DNS/TLS configuration.
+Update the workload's `APP_URL` and HTTPRoute together. The WAF reads both.
+Update the bootstrap `pocket_id` output, both the restricted and released probes in
+`.github/workflows/terraform-layer.yml`, the ingress validation check and public
+DNS/TLS configuration. Restore dispatches `pocket-id-enrollment.yml`, which
+uses the same probes. Run the [manifest checks](development.md#dependency-updates)
+before deployment.
 
 [Resource ownership](architecture.md) · [Teardown](operations.md#destroy)

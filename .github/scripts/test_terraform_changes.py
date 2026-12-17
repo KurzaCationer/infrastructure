@@ -11,6 +11,26 @@ from terraform_changes import LAYERS, changed_paths, select
 
 
 class ChangeSelectionTests(unittest.TestCase):
+    def test_manifest_consumers(self):
+        for path in ("values/argocd.yaml", "main.tf", "outputs.tf", ".terraform.lock.hcl",
+                     "charts/argocd-root/Chart.yaml"):
+            with self.subTest(path=path):
+                paths = ["terraform/bootstrap/" + path]
+                self.assertEqual(select(paths, "pull_request"), ({"bootstrap", "identity"}, False, True))
+                self.assertEqual(select(paths, "push"), (set(LAYERS), True, False))
+        fixture = ["terraform/bootstrap/tests/credentials.tftest.hcl"]
+        self.assertEqual(select(fixture, "pull_request"), ({"bootstrap"}, False, True))
+        self.assertEqual(select(fixture, "push"), (set(), False, False))
+        for path in ("renovate.json", "argocd/values/external-dns.yaml", "scripts/restore-pocket-id.py",
+                     ".github/workflows/pocket-id-enrollment.yml", ".github/scripts/check_manifests.py"):
+            with self.subTest(path=path):
+                self.assertEqual(select([path], "pull_request"), (set(), False, True))
+                self.assertEqual(select([path], "push"), (set(), False, False))
+        self.assertEqual(select([".github/workflows/terraform-layer.yml"], "pull_request"),
+                         (set(LAYERS), False, True))
+        docs = ["docs/setup.md", "argocd/README.md", "terraform/bootstrap/charts/app/README.md"]
+        self.assertEqual(select(docs, "pull_request"), (set(), False, False))
+
     def test_superseding_push_reconciles_every_layer(self):
         for path in ("terraform/cluster/main.tf", "terraform/bootstrap/credentials.tf",
                      "terraform/identity/main.tf", ".github/scripts/terraform_apply.py",
