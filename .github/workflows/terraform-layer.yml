@@ -8,8 +8,6 @@ on:
         default: ''
       claim_uid:
         type: string
-      confirmation:
-        type: string
       layer:
         required: true
         type: string
@@ -170,19 +168,23 @@ jobs:
           POCKET_OPERATOR_IP: ${{ secrets.POCKET_OPERATOR_IP }}
           MODE: ${{ inputs.layer == 'bootstrap' && 'bootstrap' || inputs.enrollment }}
           CLAIM_UID: ${{ inputs.claim_uid }}
-          CONFIRMATION: ${{ inputs.confirmation }}
         run: |
           : "${CF_WAF_TOKEN:?Missing Bitwarden WAF token}"
           /usr/bin/python3 "$GITHUB_WORKSPACE/.github/scripts/pocket_waf.py" "$MODE"
       - name: Check Pocket ID enrollment before configuring its API
         id: pocket
-        if: inputs.layer == 'identity' && inputs.operation == 'apply' && inputs.enrollment != 'restrict'
+        if: inputs.layer == 'identity' && inputs.operation == 'apply'
         env:
           KUBECONFIG: ${{ runner.temp }}/pocket-kubeconfig
+          ENROLLMENT: ${{ inputs.enrollment }}
         run: |
           kubectl -n pocket-id wait --for=create pvc/pocket-id-data --timeout=300s --request-timeout=30s
           claim=$(kubectl -n pocket-id get pvc pocket-id-data -o json --request-timeout=30s)
           approved=$(python3 "$GITHUB_WORKSPACE/.github/scripts/pocket_enrollment.py" <<< "$claim")
+          if [[ "$ENROLLMENT" == restrict && "$approved" == true ]]; then
+            echo "::error::PVC approval still present after restricting Pocket ID."
+            exit 1
+          fi
           if [[ "$approved" != true ]]; then
             echo "Claim UID for enrollment: $(jq -r '.metadata.uid' <<< "$claim")" >> "$GITHUB_STEP_SUMMARY"
             for path in setup .well-known/openid-configuration; do
@@ -199,7 +201,7 @@ jobs:
                 exit 1
               fi
             done
-            echo "::notice::Identity deferred until the operator verifies Pocket ID enrollment. See docs/pocket-id.md."
+            echo "::notice::Public access blocked. Identity deferred until release."
             echo "deferred=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi

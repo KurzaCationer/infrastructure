@@ -1,4 +1,5 @@
 name: Pocket ID Enrollment
+run-name: Pocket ID ${{ inputs.action }} ${{ inputs.request_id }}
 
 on:
   workflow_dispatch:
@@ -12,10 +13,10 @@ on:
           - release
           - adopt
       claim_uid:
-        description: Current pocket-id-data PVC UID (release and adopt)
+        description: Current pocket-id-data PVC UID (required for release and adopt)
         type: string
-      confirmation:
-        description: After confirming admin ownership and testing both passkeys, type verified-both-passkeys (release and adopt)
+      request_id:
+        description: Optional run identifier for the restore script
         type: string
 
 permissions:
@@ -34,7 +35,6 @@ jobs:
       layer: identity
       enrollment: ${{ inputs.action }}
       claim_uid: ${{ inputs.claim_uid }}
-      confirmation: ${{ inputs.confirmation }}
     secrets:
       INFRASTRUCTURE_VARIABLE_TOKEN: ${{ secrets.INFRASTRUCTURE_VARIABLE_TOKEN }}
       BWS_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
