@@ -60,9 +60,22 @@ def transition(command, variable):
         if state == "destroying":
             raise RuntimeError("Finish Terraform Destroy before initializing again.")
         value = "true" if command == "enable" else (state or "false")
-    elif command == "begin-destroy":
+    elif command in ("check-destroy", "require-preflight", "begin-destroy"):
         if state not in ("true", "destroying"):
             raise RuntimeError("Run Hetzner Cloud Initialization before destroying.")
+        if command == "require-preflight":
+            return True
+        if os.environ.get("CONFIRMATION") != "destroy":
+            raise RuntimeError("Type destroy to confirm teardown.")
+        if os.environ.get("RECOVERY") not in ("verified", "retire"):
+            raise RuntimeError("Confirm a verified backup and matching key or explicit retirement.")
+        if command == "check-destroy" or state == "destroying":
+            return True
+        # A failed-jobs rerun can reuse successful matrix jobs from before
+        # the lock was released. Never start a new teardown on stale plans.
+        attempt = os.environ.get("CONFIRMED_ATTEMPT")
+        if not attempt or attempt != os.environ.get("GITHUB_RUN_ATTEMPT"):
+            raise RuntimeError("Rerun all jobs to repeat readiness checks under the deployment lock.")
         value = "destroying"
     elif command == "finish-destroy":
         if state != "destroying":

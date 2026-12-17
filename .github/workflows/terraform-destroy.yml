@@ -7,6 +7,10 @@ on:
         description: Type destroy to remove all Terraform-managed infrastructure
         required: true
         type: string
+      recovery:
+        description: Type verified for a verified off-cluster Pocket ID backup and matching key, or retire to accept permanent loss
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -15,32 +19,64 @@ permissions:
 concurrency:
   group: >-
     ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-        && inputs.confirmation == 'destroy' && 'terraform-deploy' || github.run_id }}
+        && inputs.confirmation == 'destroy' && (inputs.recovery == 'verified' || inputs.recovery == 'retire')
+        && 'terraform-deploy' || github.run_id }}
   cancel-in-progress: false
 
 jobs:
   confirm:
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
+    outputs:
+      attempt: ${{ steps.confirm.outputs.attempt }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Confirm destruction
+      - name: Confirm destruction and recovery decision
+        id: confirm
         env:
+          GH_TOKEN: ${{ secrets.INFRASTRUCTURE_VARIABLE_TOKEN }}
           CONFIRMATION: ${{ inputs.confirmation }}
+          RECOVERY: ${{ inputs.recovery }}
         run: |
-          if [[ "$CONFIRMATION" != 'destroy' ]]; then
-            echo 'Type destroy in the confirmation input to run this workflow.' >&2
-            exit 1
-          fi
+          python3 .github/scripts/infrastructure_gate.py check-destroy
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+  preflight:
+    needs: confirm
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      matrix:
+        layer: [identity, bootstrap, cluster]
+    uses: ./.github/workflows/terraform-layer.yml
+    with:
+      layer: ${{ matrix.layer }}
+      operation: preflight
+    secrets:
+      INFRASTRUCTURE_VARIABLE_TOKEN: ${{ secrets.INFRASTRUCTURE_VARIABLE_TOKEN }}
+      BWS_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
+      BWS_OPERATOR_ACCESS_TOKEN: ${{ matrix.layer == 'bootstrap' && secrets.BWS_OPERATOR_ACCESS_TOKEN || '' }}
+
+  begin:
+    needs: [confirm, preflight]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Block applies and begin or resume destruction
         env:
           GH_TOKEN: ${{ secrets.INFRASTRUCTURE_VARIABLE_TOKEN }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+          RECOVERY: ${{ inputs.recovery }}
+          CONFIRMED_ATTEMPT: ${{ needs.confirm.outputs.attempt }}
         run: python3 .github/scripts/infrastructure_gate.py begin-destroy
 
   identity:
-    needs: confirm
+    needs: begin
     permissions:
       contents: read
       id-token: write
