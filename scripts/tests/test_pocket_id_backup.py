@@ -522,6 +522,7 @@ class RestoreScriptTests(unittest.TestCase):
         ):
             restore_mod.dispatch_and_watch_enrollment("owner/repo", action="release", claim_uid="one")
         dispatch = run.call_args_list[0].args[0]
+        self.assertEqual(dispatch[:4], ["gh", "workflow", "run", "pocket-id-enrollment.yml"])
         self.assertIn("action=release", dispatch)
         self.assertIn("claim_uid=one", dispatch)
         self.assertIn("request_id=ours", dispatch)

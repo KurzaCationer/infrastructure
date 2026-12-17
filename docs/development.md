@@ -44,10 +44,19 @@ expanding to multiple nodes because Terraform can update them concurrently.
 PR checks validate affected Terraform layers and their dependents. They run
 mocked Terraform tests for each selected layer and check the bootstrap
 dependency graph when bootstrap is selected. The manifests check runs
-workflow and backup tests, builds Kustomize resources and renders the Argo CD
-applications' Helm charts and local credentials chart. To repeat the rendering check, run
-`python3 .github/scripts/check_manifests.py` with PyYAML, kubectl and Helm.
-These checks do not plan against live state or test cluster readiness.
+workflow and backup tests. It uses the mocked `fresh_credentials` bootstrap
+test to render the pinned Argo CD release, root Application and Tailscale
+credentials with Terraform's actual values. It applies the root and child
+Kustomize patches and renders the workload charts, including both DNS controllers.
+To repeat it from the repository root with PyYAML, kubectl, Helm and Terraform,
+run the following commands. Provider and chart downloads need network access.
+
+```sh
+terraform -chdir=terraform/bootstrap init -backend=false -input=false -lockfile=readonly
+python3 .github/scripts/check_manifests.py
+```
+
+These checks use no cloud or cluster credentials and do not test cluster readiness.
 Changes on `main` can trigger Terraform apply or Argo CD sync. Check cluster
 compatibility before approving kubectl minor or major updates in the dashboard.
 
@@ -56,8 +65,9 @@ The main branch ruleset requires `Validate cluster`, `Validate bootstrap`,
 enabled for every pull request and update the ruleset if their names change.
 
 Required checks report on every PR, skipping work for unaffected paths.
-Argo CD and bootstrap chart edits trigger manifest rendering. Layer tests
-alone validate their own layer without deploying. README files and the
+Argo CD, bootstrap charts, values, main configuration, outputs, the mock
+credentials test and Renovate configuration trigger manifest rendering.
+Layer tests alone never deploy. README files and the
 separate hcloud-init build inputs do not trigger Terraform work.
 
 ## Reconciliation on main

@@ -37,15 +37,18 @@ def classify(paths):
     deploy = False
     manifests = False
     for path in paths:
-        if path.startswith(("argocd/", "terraform/bootstrap/charts/")):
+        if path.endswith(".md"):
+            continue
+        if (path.startswith(("argocd/", "terraform/bootstrap/charts/", "terraform/bootstrap/values/"))
+                or path in ("terraform/bootstrap/main.tf", "terraform/bootstrap/outputs.tf",
+                            "terraform/bootstrap/tests/credentials.tftest.hcl")):
             manifests = True
         if (path.startswith(".github/scripts/test_") or path in (
+                "renovate.json",
                 ".github/scripts/check_manifests.py", ".github/workflows/pocket-id-enrollment.yml",
                 "scripts/backup-pocket-id.py", "scripts/restore-pocket-id.py",
                 "scripts/tests/test_pocket_id_backup.py")):
             manifests = True
-        elif path.endswith(".md"):
-            continue
         elif path.startswith((".github/scripts/", ".github/actions/validate-terraform/",
                               ".github/workflows/terraform")):
             return set(LAYERS), True, True
