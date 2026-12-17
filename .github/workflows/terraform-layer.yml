@@ -3,6 +3,9 @@ name: Terraform Layer
 on:
   workflow_call:
     inputs:
+      revision:
+        description: Commit validated under the deployment lock
+        type: string
       enrollment:
         type: string
         default: ''
@@ -73,6 +76,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.revision || github.sha }}
           persist-credentials: false
       - name: Recheck lifecycle gate before accessing infrastructure
         env:

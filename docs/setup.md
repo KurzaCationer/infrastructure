@@ -151,12 +151,21 @@ also deploy while this variable is `true`; manual applies use the same gate.
 Pull requests only validate and do not receive the lifecycle token.
 Configure Argo CD repository read credentials if a Git source is private.
 
-Initialization, deployment and teardown share the `terraform-deploy` concurrency
-group. Each deployment reads the variable live after acquiring that lock, and
-each Terraform layer rechecks it, including when retrying failed jobs. Missing,
-`false` or `destroying` values block deployment; API errors fail closed.
-GitHub retains only one pending run per concurrency group, so newer requests can
-replace pending ones; an active run is never cancelled by a new request.
+## Deployment queue
+
+Initialization, Terraform deployment, Pocket ID enrollment and destroy share
+the `terraform-deploy` concurrency group. One operation can run and one can
+wait. A new eligible request can replace the waiting request even across
+workflows. It never cancels the active operation. Check Actions and resubmit a
+displaced manual operation if still needed.
+
+Change detection runs outside the lock. PRs, test-only or documentation-only
+changes and unsuccessful initialization events cannot replace a pending apply.
+Once admitted, deployment checks out the latest `main` commit and uses it for
+all validation and [ordered applies](development.md#reconciliation-on-main).
+The workflow reads `HCLOUD_INITIALIZED` live under the lock and each layer
+rechecks it, including retries. Missing, `false` or `destroying` values block
+deployment. API errors stop the run.
 
 Complete [Pocket ID administrator enrollment](pocket-id.md#administrator-enrollment)
 after bootstrap. Release runs the identity layer automatically. Verify
