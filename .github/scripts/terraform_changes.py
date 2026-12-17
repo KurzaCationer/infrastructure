@@ -41,6 +41,7 @@ def classify(paths):
             continue
         if (path.startswith(("argocd/", "terraform/bootstrap/charts/", "terraform/bootstrap/values/"))
                 or path in ("terraform/bootstrap/main.tf", "terraform/bootstrap/outputs.tf",
+                            "terraform/bootstrap/.terraform.lock.hcl",
                             "terraform/bootstrap/tests/credentials.tftest.hcl")):
             manifests = True
         if (path.startswith(".github/scripts/test_") or path in (

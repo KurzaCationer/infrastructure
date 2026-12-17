@@ -5,6 +5,7 @@ provider "registry.terraform.io/bitwarden/bitwarden-secrets" {
   version     = "1.0.1"
   constraints = "~> 1.0"
   hashes = [
+    "h1:mu4rMvYhGddYD/uDfx6jlhaMs++o0D1g0A8KwwYLkJM=",
     "h1:zv4Eai3Tzsfyv/HDeTyRijmREZZCvG3Qmy+0k+PJoJA=",
     "zh:0f442ba013c11d7a6de958b8a950353c795d4c0963c397959a239b6fd2a8c876",
     "zh:22bacf5df4c758d4a9bef2533152d3de7179efb7088a7152a850c2d18b03af11",

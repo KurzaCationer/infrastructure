@@ -55,7 +55,12 @@ def bootstrap_state():
         ["terraform", "test", f"-filter={fixture}", "-verbose", "-json"],
         cwd=BOOTSTRAP, stdout=subprocess.PIPE,
     )
-    require(result.returncode == 0, f"Mock bootstrap failed. Run terraform test in {BOOTSTRAP}")
+    if result.returncode:
+        events = (json.loads(line) for line in result.stdout.splitlines())
+        errors = [event["diagnostic"]["summary"] for event in events
+                  if event["type"] == "diagnostic" and event["diagnostic"]["severity"] == "error"]
+        reason = "; ".join(errors) or f"Run terraform test in {BOOTSTRAP}"
+        raise ValueError(f"Mock bootstrap failed. {reason}")
     for line in result.stdout.splitlines():
         event = json.loads(line)
         if event["type"] == "test_state" and event["@testrun"] == "fresh_credentials":

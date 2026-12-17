@@ -12,7 +12,8 @@ from terraform_changes import LAYERS, changed_paths, select
 
 class ChangeSelectionTests(unittest.TestCase):
     def test_manifest_consumers(self):
-        for path in ("values/argocd.yaml", "main.tf", "outputs.tf", "charts/argocd-root/Chart.yaml"):
+        for path in ("values/argocd.yaml", "main.tf", "outputs.tf", ".terraform.lock.hcl",
+                     "charts/argocd-root/Chart.yaml"):
             with self.subTest(path=path):
                 paths = ["terraform/bootstrap/" + path]
                 self.assertEqual(select(paths, "pull_request"), ({"bootstrap", "identity"}, False, True))

@@ -11,6 +11,20 @@ import check_manifests as checks
 
 
 class SharedConfigurationTests(unittest.TestCase):
+    def test_failed_bootstrap_reports_summary_without_state(self):
+        events = [
+            {"type": "test_state", "test_state": {"value": "private"}},
+            {"type": "diagnostic", "diagnostic": {
+                "severity": "error", "summary": "Provider checksum mismatch", "detail": "private",
+            }},
+        ]
+        with patch.object(checks.subprocess, "run") as run:
+            run.return_value.returncode = 1
+            run.return_value.stdout = "\n".join(map(json.dumps, events)).encode()
+            with self.assertRaisesRegex(ValueError, "Provider checksum mismatch") as error:
+                checks.bootstrap_state()
+            self.assertNotIn("private", str(error.exception))
+
     def test_cleanup_image_drift_and_missing_renovate_match(self):
         values = checks.ARGO_VALUES.read_text(encoding="utf-8")
         objects = yaml.safe_load(values)["extraObjects"]
