@@ -894,41 +894,68 @@ def port_forward_pocket_id(k: Kubectl):
             proc.kill()
 
 
-def pocket_api_request(base_url: str, api_key: str, method: str, path: str) -> Any:
+def pocket_api_request(
+    base_url: str, api_key: str, method: str, path: str, *, allow_missing: bool = False,
+) -> Any:
     req = Request(
         f"{base_url}{path}",
         method=method,
         headers={"X-API-Key": api_key, "Accept": "application/json"},
     )
-    with urlopen(req, timeout=20) as resp:
-        raw = resp.read()
-        return json.loads(raw.decode("utf-8")) if raw else None
+    try:
+        with urlopen(req, timeout=20) as resp:
+            raw = resp.read()
+            if method == "DELETE":
+                return None
+            return json.loads(raw)
+    except HTTPError as exc:
+        if allow_missing and method == "GET" and exc.code == 404:
+            return None
+        raise RestoreError(f"Pocket ID {method} {path} returned HTTP {exc.code}.") from None
+    except (URLError, OSError, ValueError) as exc:
+        raise RestoreError(f"Pocket ID {method} {path} failed ({type(exc).__name__}).") from None
 
 
-def pocket_api_with_fallback(base_url: str, api_key: str, method: str, paths: tuple[str, ...]) -> Any:
-    last_error: Exception | None = None
-    for index, path in enumerate(paths):
-        try:
-            return pocket_api_request(base_url, api_key, method, path)
-        except HTTPError as err:
-            last_error = err
-            if err.code == 404 and index < len(paths) - 1:
-                continue
-            raise
-    if last_error:
-        raise last_error
-    return None
+def import_admin_group(identity_dir: Path, base_url: str, api_key: str, group_id: str) -> None:
+    # Use the initialized identity backend and lock file, but configure just
+    # the Pocket ID provider through the private port-forward during import.
+    config = """
+terraform {
+  required_providers {
+    pocketid = { source = "irashack/pocketid" }
+  }
+}
+provider "pocketid" {}
+resource "pocketid_group" "argocd_admins" {
+  name          = "argocd-admins"
+  friendly_name = "Argo CD administrators"
+}
+"""
+    with tempfile.TemporaryDirectory(prefix="pocket-id-import-") as tmp:
+        (Path(tmp) / "main.tf").write_text(config, encoding="utf-8")
+        result = subprocess.run(
+            ["terraform", f"-chdir={identity_dir}", "import", "-input=false", "-no-color",
+             f"-config={tmp}", "pocketid_group.argocd_admins", group_id],
+            env={**os.environ, "POCKETID_BASE_URL": base_url, "POCKETID_API_TOKEN": api_key,
+                 "TF_LOG": "OFF", "TF_LOG_PROVIDER": "OFF"},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    if result.returncode:
+        error = result.stderr.strip().replace(api_key, "[redacted]")
+        raise RestoreError(f"Terraform group import failed. Argo CD client unchanged.\n{error}")
+    print("Imported pocketid_group.argocd_admins successfully.", flush=True)
 
 
-def extract_api_items(payload: Any) -> list[dict[str, Any]]:
-    if isinstance(payload, list):
-        return payload
-    if isinstance(payload, dict):
-        for key in ("data", "items", "results"):
-            value = payload.get(key)
-            if isinstance(value, list):
-                return value
-    return []
+def identity_resources(identity_dir: Path) -> set[str]:
+    result = subprocess.run(
+        ["terraform", f"-chdir={identity_dir}", "state", "list"],
+        capture_output=True, text=True, check=False,
+    )
+    if result.returncode:
+        raise RestoreError(f"terraform/identity state list failed: {result.stderr.strip()}")
+    return {line.strip() for line in result.stdout.splitlines() if line.strip()}
 
 
 def reconcile_identity_for_fresh_rebuild(
@@ -936,8 +963,7 @@ def reconcile_identity_for_fresh_rebuild(
     repo_root: Path,
     repo: str,
     sqlite_dbs: list[dict[str, Any]],
-    bws_token: str | None = None,
-) -> str | None:
+) -> None:
     require_tools("terraform", "gh")
     state_bucket = gh_variable_get(repo, "TF_STATE_BUCKET", required=True)
     aws_region = gh_variable_get(repo, "AWS_REGION", required=True)
@@ -962,141 +988,56 @@ def reconcile_identity_for_fresh_rebuild(
     if init_proc.returncode != 0:
         raise RestoreError(f"terraform/identity init failed: {init_proc.stderr.strip()}")
 
-    list_proc = subprocess.run(
-        ["terraform", f"-chdir={identity_dir}", "state", "list"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if list_proc.returncode != 0:
-        raise RestoreError(f"terraform/identity state list failed: {list_proc.stderr.strip()}")
-
-    tracked = {line.strip() for line in list_proc.stdout.splitlines() if line.strip()}
+    tracked = identity_resources(identity_dir)
     has_group = "pocketid_group.argocd_admins" in tracked
     has_client = "pocketid_client.argocd" in tracked
 
     if has_group and has_client:
         print("Identity Terraform state already tracks argocd-admins and argocd client.", flush=True)
-        return bws_token
+        return
 
-    banner(
-        "RECONCILING FRESH-REBUILD TERRAFORM IDENTITY STATE",
-        "Identity state is empty/incomplete while the restored database already holds",
-        "Argo CD SSO objects. Importing argocd-admins and clearing stale argocd client",
-        "so release can wire up Argo CD SSO cleanly.",
-    )
-
+    banner("RECONCILING FRESH-REBUILD TERRAFORM IDENTITY STATE")
     k8s_secret = k.json("-n", NAMESPACE, "get", "secret", K8S_SECRET_NAME)
     api_key = read_k8s_secret_value(k8s_secret, "api-key") if k8s_secret else None
     if not api_key:
         raise RestoreError(f"Secret {NAMESPACE}/{K8S_SECRET_NAME} is missing api-key.")
 
-    group_id: str | None = None
-    for db in sqlite_dbs:
-        if db.get("argocd_admins_group_id"):
-            group_id = db["argocd_admins_group_id"]
-            break
-
+    # A missing state entry is not enough to identify a client by display name.
+    # Pocket ID v3 uses the client ID directly under /api/admin/clients.
+    client_path = "/api/admin/clients/argocd"
     with port_forward_pocket_id(k) as local_base:
-        if not has_group and not group_id:
-            groups_resp = pocket_api_with_fallback(
-                local_base,
-                api_key,
-                "GET",
-                ("/api/admin/user-groups?pagination[limit]=100", "/api/user-groups?pagination[limit]=100"),
-            )
-            for item in extract_api_items(groups_resp):
-                if item.get("name") == "argocd-admins" and item.get("id"):
-                    group_id = str(item["id"])
-                    break
+        if not has_group:
+            groups = pocket_api_request(local_base, api_key, "GET", "/api/admin/user-groups?search=argocd-admins")
+            items = groups.get("data") if isinstance(groups, dict) else None
+            if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+                raise RestoreError("Unexpected Pocket ID group response. No client changes made.")
+            matches = [g.get("id") for g in items if g.get("name") == "argocd-admins"]
+            if len(matches) != 1 or not matches[0]:
+                raise RestoreError("Expected one restored argocd-admins group. No client changes made.")
+            group_id = matches[0]
+            if any(db.get("argocd_admins_group_id") not in (None, group_id) for db in sqlite_dbs):
+                raise RestoreError("Running admin group does not match the archive. No client changes made.")
+            import_admin_group(identity_dir, local_base, api_key, group_id)
 
         if not has_client:
-            clients_resp = pocket_api_with_fallback(
-                local_base,
-                api_key,
-                "GET",
-                ("/api/admin/oidc/clients?pagination[limit]=100", "/api/oidc/clients?pagination[limit]=100"),
-            )
-            stale_clients = [
-                item
-                for item in extract_api_items(clients_resp)
-                if item.get("id") == "argocd"
-                or item.get("clientId") == "argocd"
-                or item.get("name") == "Argo CD"
-            ]
-            for client in stale_clients:
-                cid = str(client["id"])
-                print(f"Deleting stale OIDC client '{cid}' so terraform/identity can recreate it cleanly...", flush=True)
-                pocket_api_with_fallback(
-                    local_base,
-                    api_key,
-                    "DELETE",
-                    (f"/api/admin/oidc/clients/{cid}", f"/api/oidc/clients/{cid}"),
-                )
-
-    if not has_group and group_id:
-        token = get_bws_access_token(bws_token)
-        org_id = gh_variable_get(repo, "BWS_ORGANIZATION_ID", required=True)
-        bw_api_url = (
-            os.environ.get("BW_API_URL", "").strip()
-            or os.environ.get("BWS_API_URL", "").strip()
-            or (gh_variable_get(repo, "BWS_API_URL", required=False) or "https://api.bitwarden.com")
-        )
-        bw_id_url = (
-            os.environ.get("BW_IDENTITY_API_URL", "").strip()
-            or os.environ.get("BWS_IDENTITY_API_URL", "").strip()
-            or (gh_variable_get(repo, "BWS_IDENTITY_API_URL", required=False) or "https://identity.bitwarden.com")
-        )
-
-        # Check public URL reachability (allowed for POCKET_OPERATOR_IP even while restricted).
-        try:
-            with urlopen(Request("https://auth.kurza.nl/.well-known/openid-configuration"), timeout=10) as resp:
-                if resp.status != 200:
-                    raise RestoreError(f"Unexpected HTTP {resp.status} from https://auth.kurza.nl")
-        except HTTPError as err:
-            if err.code == 403:
-                raise RestoreError(
-                    "https://auth.kurza.nl returned HTTP 403 from this workstation. "
-                    "Your current IP is not allowed by POCKET_OPERATOR_IP, so local "
-                    "`terraform import pocketid_group.argocd_admins` cannot reach Pocket ID. "
-                    "Check POCKET_OPERATOR_IP and run restore-pocket-id.py --restrict-only, then retry."
-                ) from None
-            raise RestoreError(f"Could not reach https://auth.kurza.nl for terraform import: HTTP {err.code}") from None
-        except URLError as err:
-            raise RestoreError(f"Could not reach https://auth.kurza.nl for terraform import: {err}") from None
-
-        tf_env = os.environ.copy()
-        tf_env["BW_ACCESS_TOKEN"] = token
-        tf_env["BW_ORGANIZATION_ID"] = org_id or ""
-        tf_env["BW_API_URL"] = bw_api_url
-        tf_env["BW_IDENTITY_API_URL"] = bw_id_url
-
-        print(f"Importing pocketid_group.argocd_admins ({group_id}) into terraform/identity state...", flush=True)
-        imp = subprocess.run(
-            [
-                "terraform",
-                f"-chdir={identity_dir}",
-                "import",
-                "-input=false",
-                "-no-color",
-                f"-var=state_bucket={state_bucket}",
-                f"-var=aws_region={aws_region}",
-                "pocketid_group.argocd_admins",
-                group_id,
-            ],
-            env=tf_env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if imp.returncode != 0:
-            raise RestoreError(
-                f"terraform import pocketid_group.argocd_admins failed:\n{imp.stderr.strip() or imp.stdout.strip()}"
-            )
-        print("Imported pocketid_group.argocd_admins successfully.", flush=True)
-        return token
-
-    return bws_token
+            client = pocket_api_request(local_base, api_key, "GET", client_path, allow_missing=True)
+            if client is None:
+                print("No restored argocd client found. Terraform can create it at release.", flush=True)
+                return
+            if not isinstance(client, dict) or client.get("id") != "argocd" or client.get("name") != "Argo CD":
+                raise RestoreError("Unexpected Pocket ID client. Refusing to remove it.")
+            print("The restored argocd client is absent from Terraform state. Removing it interrupts SSO "
+                  "until release recreates it with a new secret.", flush=True)
+            if input("Type 'replace' to remove this client now: ").strip() != "replace":
+                raise RestoreError("Client unchanged. Resume later with --resume-identity.")
+            # The operator may have paused while another apply picked up the client.
+            current = identity_resources(identity_dir)
+            if "pocketid_group.argocd_admins" not in current or "pocketid_client.argocd" in current:
+                raise RestoreError("Unexpected identity state before replacement. Client unchanged.")
+            if pocket_api_request(local_base, api_key, "GET", client_path) != client:
+                raise RestoreError("The argocd client changed during confirmation. Client unchanged.")
+            pocket_api_request(local_base, api_key, "DELETE", client_path)
+            print("Removed the restored argocd client. Release will recreate it.", flush=True)
 
 
 def check(ok: bool, label: str) -> None:
@@ -1203,6 +1144,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("backup_file", nargs="?", help="Path to the .tar.gz.age backup archive.")
+    mode.add_argument("--resume-identity", action="store_true",
+                      help="Reconcile Argo CD identity after a successful volume restore. Never rewrites the volume.")
     mode.add_argument("--restrict-only", action="store_true", help="Restrict access without restoring data.")
     mode.add_argument("--release-only", action="store_true", help="Release the current restriction without restoring data.")
     mode.add_argument("--adopt-only", action="store_true", help="Adopt an existing public installation without restoring data.")
@@ -1245,8 +1188,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.verify_only and (not args.backup_file or args.allow_empty_db or args.yes or args.skip_identity_reconcile):
         parser.error("--verify-only requires an archive and cannot be combined with restore overrides")
-    if not args.backup_file and (args.keep_restricted or args.release):
-        parser.error("--release and --keep-restricted only apply when restoring an archive")
+    if args.resume_identity and (args.allow_empty_db or args.yes or args.skip_identity_reconcile):
+        parser.error("--resume-identity cannot be combined with restore overrides")
+    if not args.backup_file and not args.resume_identity and (args.keep_restricted or args.release):
+        parser.error("--release and --keep-restricted require an archive or --resume-identity")
     return args
 
 
@@ -1259,6 +1204,26 @@ def main(argv: list[str] | None = None) -> int:
     require_tools("kubectl", "gh")
     kubeconfig = resolve_kubeconfig(args.kubeconfig, repo_root)
     k = Kubectl(kubeconfig, request_timeout=args.request_timeout)
+
+    if args.resume_identity:
+        claim = k.json("-n", NAMESPACE, "get", "pvc", PVC_NAME)
+        uid = (claim or {}).get("metadata", {}).get("uid", "")
+        check_claim(claim, uid)
+        if is_pvc_approved(claim):
+            raise RestoreError("Claim already approved. Resume is for interrupted, restricted restores only.")
+        banner("RESUME IDENTITY ONLY", f"Kubeconfig: {kubeconfig}", f"Target PVC UID: {uid}",
+               "The database, encryption key and volume will not be restored again.")
+        if input("Type 'resume' to restrict access and reconcile identity: ").strip() != "resume":
+            raise RestoreError("Cancelled by operator.")
+        restrict_access(k, args.repository, uid)
+        k.run("-n", NAMESPACE, "exec", f"deploy/{DEPLOYMENT}", "--", "/app/pocket-id", "healthcheck")
+        reconcile_identity_for_fresh_rebuild(k, repo_root, args.repository, [])
+        if should_release(args):
+            publish(k, args.repository, uid)
+            print("Identity reconciliation complete. Public access enabled.")
+        else:
+            print("Access restricted. Run restore-pocket-id.py --release-only when ready to provision SSO.")
+        return 0
 
     if not args.backup_file:
         action = "restrict" if args.restrict_only else "adopt" if args.adopt_only else "release"
@@ -1326,7 +1291,7 @@ def main(argv: list[str] | None = None) -> int:
             check_claim(k.json("-n", NAMESPACE, "get", "pvc", PVC_NAME), uid)
             with stage_data_volume(k, data_tar_gz, args.helper_image, manifest["fingerprints"]["data_tar_gz_sha256"]) as pod:
                 progress.safe_to_resume = key_matches
-                bws_token = reconcile_encryption_key(
+                reconcile_encryption_key(
                     k=k,
                     repo=args.repository,
                     cluster_state=cluster_state,
@@ -1349,7 +1314,6 @@ def main(argv: list[str] | None = None) -> int:
                 repo_root=repo_root,
                 repo=args.repository,
                 sqlite_dbs=sqlite_dbs,
-                bws_token=bws_token,
             )
 
         released = should_release(args)
