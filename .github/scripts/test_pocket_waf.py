@@ -39,10 +39,16 @@ class EnrollmentWorkflow(unittest.TestCase):
         self.record.assert_called_once_with(self.claim, False)
 
     def test_interrupted_setup(self):
-        self.api.side_effect = [self.rules, {}, self.rules]
+        self.api.side_effect = [self.rules, self.rules]
         waf.run("bootstrap")
-        self.assertTrue(self.api.call_args_list[1].args[2]["enabled"])
+        self.assertEqual([call.args[0] for call in self.api.call_args_list], ["GET", "GET"])
         self.record.assert_not_called()
+
+    def test_move_existing_rule_first(self):
+        reordered = {"id": "zone", "rules": self.rules["rules"][::-1]}
+        self.api.side_effect = [reordered, {}, self.rules]
+        waf.run("bootstrap")
+        self.assertEqual(self.api.call_args_list[1].args[2]["position"], {"before": ""})
 
     def test_unverified_rule_stops_bootstrap(self):
         self.get.return_value = None
@@ -75,6 +81,7 @@ class EnrollmentWorkflow(unittest.TestCase):
         method, path, body = self.api.call_args_list[1].args
         self.assertEqual((method, path), ("PATCH", "/rulesets/zone/rules/managed"))
         self.assertFalse(body["enabled"])
+        self.assertNotIn("position", body)
         self.record.assert_called_once_with(self.claim, True)
 
     def test_replacement_claim_reactivates_rule(self):
@@ -121,6 +128,22 @@ class EnrollmentWorkflow(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "claim changed"):
             waf.run("release")
         self.assertTrue(self.api.call_args_list[-2].args[2]["enabled"])
+
+    def test_dual_stack_operator(self):
+        ipv6 = "2606:4700:4700::1111"
+        addresses = " 2606:4700:4700:0:0:0:0:1111 \r\n\r\n1.1.1.1\r\n" + ipv6
+        expected = self.rule["expression"][:-1] + f" and ip.src ne {ipv6})"
+        self.assertEqual(waf.rule(addresses, True)["expression"], expected)
+        self.assertEqual(waf.rule(f"{self.ip}\n{ipv6}", False)["expression"], expected)
+        self.assertEqual(waf.rule(f"{self.ip}\n{self.ip}\n", True)["expression"],
+                         self.rule["expression"])
+
+    def test_invalid_line_prevents_update(self):
+        for addresses in (" \r\n", "1.1.1.1\n10.0.0.1", "1.1.1.1\ninvalid",
+                          "1.1.1.1\n2606:4700:4700::1111%eth0"):
+            with patch.dict(os.environ, POCKET_OPERATOR_IP=addresses), self.assertRaises(ValueError):
+                waf.configure(self.rules, True)
+        self.api.assert_not_called()
 
     def test_invalid_operator(self):
         for address in ("", "10.0.0.1", "1.1.1.1/24", "1.1.1.1 or true"):

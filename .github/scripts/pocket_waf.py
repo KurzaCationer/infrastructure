@@ -35,16 +35,30 @@ def hostname():
     return host
 
 
-def rule(address, enabled):
-    ip = ipaddress.ip_address(address)
-    if not ip.is_global or ip.is_multicast or "%" in address:
-        raise ValueError("Provide a single public operator IP.")
+def rule(addresses, enabled):
+    ips = set()
+    for line in addresses.splitlines():
+        address = line.strip()
+        if not address:
+            continue
+        try:
+            ip = ipaddress.ip_address(address)
+        except ValueError:
+            # Never include individual lines of a multiline secret in CI logs.
+            raise ValueError("Expected one public operator IP per line.") from None
+        if not ip.is_global or ip.is_multicast or "%" in address:
+            raise ValueError("Expected one public operator IP per line.")
+        ips.add(str(ip))
+    if not ips:
+        raise ValueError("Provide at least one public operator IP.")
+    # Keep the single-IP expression compatible with existing enrollment rules.
+    exclusions = " and ".join(f"ip.src ne {ip}" for ip in sorted(ips))
     host = hostname()
     return {
         "ref": REF,
         "description": "Pocket ID operator enrollment",
         "action": "block",
-        "expression": f'(lower(http.host) in {{"{host}" "{host}."}} and ip.src ne {ip})',
+        "expression": f'(lower(http.host) in {{"{host}" "{host}."}} and {exclusions})',
         "enabled": enabled,
     }
 
@@ -106,7 +120,11 @@ def configure(ruleset, enabled):
         if current:
             if current["description"] != desired["description"] or current["action"] != "block":
                 raise RuntimeError("Unexpected rule using the enrollment reference")
-            api("PATCH", path + "/" + current["id"], {**desired, "position": {"before": ""}})
+            update = desired.copy()
+            if ruleset["rules"][0] != current:
+                update["position"] = {"before": ""}
+            if any(current.get(key) != value for key, value in update.items()):
+                api("PATCH", path + "/" + current["id"], update)
         else:
             api("POST", path, {**desired, "position": {"before": ""}})
     first = api("GET", ENTRY)["rules"][0]

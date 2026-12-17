@@ -87,10 +87,10 @@ run "generated_identity_secrets" {
       bitwarden-secrets_secret.pocket_id_encryption.project_id == var.bitwarden_identity_project_id &&
       bitwarden-secrets_secret.pocket_id_encryption.length == 64 &&
       bitwarden-secrets_secret.pocket_id_api.length == 64 &&
-      !strcontains(helm_release.argocd.values[1], "mock-generated-encryption-key") &&
-      !strcontains(helm_release.argocd.values[1], "mock-generated-provisioning-key") &&
-      strcontains(helm_release.argocd.values[1], bitwarden-secrets_secret.pocket_id_encryption.id) &&
-      strcontains(helm_release.argocd.values[1], bitwarden-secrets_secret.pocket_id_api.id)
+      !strcontains(helm_release.argocd_root.values[0], "mock-generated-encryption-key") &&
+      !strcontains(helm_release.argocd_root.values[0], "mock-generated-provisioning-key") &&
+      strcontains(helm_release.argocd_root.values[0], bitwarden-secrets_secret.pocket_id_encryption.id) &&
+      strcontains(helm_release.argocd_root.values[0], bitwarden-secrets_secret.pocket_id_api.id)
     )
     error_message = "Generate strong keys in Bitwarden and give Helm only their UUIDs."
   }
