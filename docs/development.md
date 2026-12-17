@@ -41,9 +41,10 @@ binaries on local health failure. If SSH drops, verify `tailscale status` and
 `journalctl -u tailscaled` for daemon errors. Add rollout serialization before
 expanding to multiple nodes because Terraform can update them concurrently.
 
-PR checks validate all Terraform layers, run mocked bootstrap and identity
-tests, build Kustomize resources and render the Argo CD applications' Helm
-charts and local credentials chart. To repeat the rendering check, run
+PR checks validate affected Terraform layers and their dependents. They run
+mocked bootstrap and identity tests when selected. The manifests check runs
+workflow and backup tests, builds Kustomize resources and renders the Argo CD
+applications' Helm charts and local credentials chart. To repeat the rendering check, run
 `python3 .github/scripts/check_manifests.py` with PyYAML, kubectl and Helm.
 These checks do not plan against live state or test cluster readiness.
 Changes on `main` can trigger Terraform apply or Argo CD sync. Check cluster
@@ -58,11 +59,29 @@ Argo CD and bootstrap chart edits trigger manifest rendering. Layer tests
 alone validate their own layer without deploying. README files and the
 separate hcloud-init build inputs do not trigger Terraform work.
 
-On push to main, identity changes apply only identity. Bootstrap changes
-also apply identity, and cluster changes apply all three because later
-layers read earlier state. Shared Terraform automation changes, missing
-diff history, manual runs and successful initialization select all layers.
-Use a manual run to reconcile all layers after a missed or failed deployment.
+## Reconciliation on main
+
+A push that changes any layer or shared Terraform automation requests a full
+deployment. Test-only changes, documentation and manifest-only checks stay
+out of the deployment queue. An unavailable diff base requests all layers.
+Manual **Terraform Apply** runs and successful default-branch initialization
+also request all layers.
+
+After acquiring the [shared lock](setup.md#deployment-queue), the workflow
+pins the current tip of `main`, reads the live gate and validates all three
+layers at that commit. It applies **cluster → bootstrap → identity** in order.
+A failed validation or apply stops downstream work. The next eligible run
+starts from cluster even if only identity changed, so it covers superseded
+pushes and partially applied changes. The [saved-plan guard](operations.md#protected-terraform-resources)
+applies to each layer. Identity still waits for Pocket ID enrollment.
+
+For immediate recovery, fix the failure and dispatch **Terraform Apply** on
+`main`. Retrying only failed jobs can reuse the previous run's validated commit.
+Run the workflow tests offline with Python and PyYAML from the repository root.
+
+```sh
+python3 -m unittest discover -s .github/scripts
+```
 
 Keep the Terraform minimum version and this guide in sync when changing local
 requirements. Review Packer and its hcloud plugin manually using the

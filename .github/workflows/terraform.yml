@@ -7,6 +7,7 @@ on:
       - 'terraform/**'
       - '.github/workflows/terraform*.yml'
       - '.github/scripts/**'
+      - '.github/actions/validate-terraform/**'
   workflow_run:
     workflows: [Hetzner Cloud Initialization]
     types: [completed]
@@ -18,7 +19,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: terraform-${{ github.event_name == 'pull_request' && github.ref || 'deploy' }}
+  group: terraform-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -26,7 +27,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       validate: ${{ steps.select.outputs.validate }}
-      start_layer: ${{ steps.select.outputs.start_layer }}
+      deploy: ${{ steps.select.outputs.deploy }}
       manifests: ${{ steps.select.outputs.manifests }}
     steps:
       - uses: actions/checkout@v7
@@ -38,71 +39,45 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: python3 .github/scripts/terraform_changes.py
 
-  gate:
+  deploy:
     needs: changes
     if: >-
-      github.event_name != 'pull_request' && needs.changes.outputs.start_layer != '' &&
+      github.event_name != 'pull_request' && needs.changes.outputs.deploy == 'true' &&
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
       (github.event_name != 'workflow_run' ||
        (github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.head_branch == github.event.repository.default_branch &&
         github.event.workflow_run.head_repository.full_name == github.repository))
-    runs-on: ubuntu-latest
-    outputs:
-      start_layer: ${{ steps.gate.outputs.enabled == 'true' && needs.changes.outputs.start_layer || '' }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      # Read through the API under the deployment lock; vars can be stale in queued runs.
-      - name: Read current initialization state
-        id: gate
-        env:
-          GH_TOKEN: ${{ secrets.INFRASTRUCTURE_VARIABLE_TOKEN }}
-        run: python3 .github/scripts/infrastructure_gate.py check-apply
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/terraform-deploy.yml
+    secrets:
+      INFRASTRUCTURE_VARIABLE_TOKEN: ${{ secrets.INFRASTRUCTURE_VARIABLE_TOKEN }}
+      BWS_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
+      BWS_OPERATOR_ACCESS_TOKEN: ${{ secrets.BWS_OPERATOR_ACCESS_TOKEN }}
+      POCKET_OPERATOR_IP: ${{ secrets.POCKET_OPERATOR_IP }}
 
   validate:
-    needs: [changes, gate]
-    if: >-
-      !cancelled() &&
-      (github.event_name == 'pull_request' || needs.gate.outputs.start_layer != '')
+    needs: changes
+    if: "!cancelled() && github.event_name == 'pull_request'"
     name: Validate ${{ matrix.layer }}
     runs-on: ubuntu-latest
     strategy:
       matrix:
         layer: [cluster, bootstrap, identity]
-    defaults:
-      run:
-        working-directory: terraform/${{ matrix.layer }}
-    env:
-      TF_IN_AUTOMATION: 'true'
-      TF_INPUT: 'false'
     steps:
       - name: Require successful change detection
         if: needs.changes.result != 'success'
-        working-directory: .
         run: exit 1
       - if: &selected contains(fromJSON(needs.changes.outputs.validate || '[]'), matrix.layer)
         uses: actions/checkout@v7
         with:
           persist-credentials: false
       - if: *selected
-        uses: hashicorp/setup-terraform@v4
+        uses: ./.github/actions/validate-terraform
         with:
-          terraform_version: '1.17.3'
-          terraform_wrapper: false
-      - name: Validate and test layer
-        if: *selected
-        shell: bash
-        run: |
-          terraform fmt -check
-          terraform init -backend=false -input=false
-          terraform validate -no-color
-          if [[ "${{ matrix.layer }}" == cluster ]]; then
-            bash tests/update-tailscale.sh
-          elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            terraform test -no-color
-          fi
+          layer: ${{ matrix.layer }}
 
   manifests:
     needs: changes
@@ -125,48 +100,3 @@ jobs:
         run: /usr/bin/python3 -m unittest discover -s scripts/tests -p 'test_pocket*.py'
       - name: Render Kustomize and Helm manifests
         run: /usr/bin/python3 .github/scripts/check_manifests.py
-
-  cluster:
-    needs: [gate, validate]
-    if: needs.gate.outputs.start_layer == 'cluster'
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/terraform-layer.yml
-    with:
-      layer: cluster
-    secrets:
-      INFRASTRUCTURE_VARIABLE_TOKEN: ${{ secrets.INFRASTRUCTURE_VARIABLE_TOKEN }}
-      BWS_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
-
-  bootstrap:
-    needs: [gate, validate, cluster]
-    if: >-
-      !cancelled() && !failure() && needs.validate.result == 'success' &&
-      (needs.gate.outputs.start_layer == 'bootstrap' || needs.cluster.result == 'success')
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/terraform-layer.yml
-    with:
-      layer: bootstrap
-    secrets:
-      INFRASTRUCTURE_VARIABLE_TOKEN: ${{ secrets.INFRASTRUCTURE_VARIABLE_TOKEN }}
-      BWS_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
-      BWS_OPERATOR_ACCESS_TOKEN: ${{ secrets.BWS_OPERATOR_ACCESS_TOKEN }}
-      POCKET_OPERATOR_IP: ${{ secrets.POCKET_OPERATOR_IP }}
-
-  identity:
-    needs: [gate, validate, bootstrap]
-    if: >-
-      !cancelled() && !failure() && needs.validate.result == 'success' &&
-      (needs.gate.outputs.start_layer == 'identity' || needs.bootstrap.result == 'success')
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/terraform-layer.yml
-    with:
-      layer: identity
-    secrets:
-      INFRASTRUCTURE_VARIABLE_TOKEN: ${{ secrets.INFRASTRUCTURE_VARIABLE_TOKEN }}
-      BWS_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}

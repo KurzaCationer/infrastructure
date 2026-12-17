@@ -1,0 +1,118 @@
+import os
+import subprocess
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import yaml
+
+from infrastructure_gate import transition
+from terraform_changes import LAYERS, changed_paths, select
+
+
+class ChangeSelectionTests(unittest.TestCase):
+    def test_superseding_push_reconciles_every_layer(self):
+        for path in ("terraform/cluster/main.tf", "terraform/bootstrap/credentials.tf",
+                     "terraform/identity/main.tf", ".github/scripts/terraform_apply.py",
+                     ".github/workflows/terraform-deploy.yml",
+                     ".github/actions/validate-terraform/action.yml"):
+            with self.subTest(path=path):
+                self.assertEqual(select([path], "push"), (set(LAYERS), True, False))
+
+    def test_pr_checks_stay_selective(self):
+        self.assertEqual(select(["terraform/identity/main.tf"], "pull_request"),
+                         ({"identity"}, False, False))
+        self.assertEqual(select(["terraform/bootstrap/charts/app/Chart.yaml"], "pull_request"),
+                         ({"bootstrap", "identity"}, False, True))
+        self.assertEqual(select(["terraform/cluster/tests/update-tailscale.sh"], "pull_request"),
+                         ({"cluster"}, False, False))
+        self.assertEqual(select([".github/scripts/test_terraform_changes.py"], "pull_request"),
+                         (set(), False, True))
+        self.assertEqual(select(["docs/setup.md"], "pull_request"), (set(), False, False))
+
+    def test_no_deployment_for_tests_docs_or_unrelated_changes(self):
+        paths = ["terraform/bootstrap/tests/credentials.tftest.hcl",
+                 ".github/scripts/test_pocket_waf.py", ".github/scripts/check_manifests.py",
+                 "terraform/cluster/README.md", "terraform/cluster/hcloud-init/build.sh",
+                 "docs/setup.md", "argocd/applications/app.yaml", "scripts/backup-pocket-id.py"]
+        self.assertEqual(select(paths, "push"), (set(), False, False))
+        self.assertEqual(select([], "push"), (set(), False, False))
+        self.assertEqual(select(paths + ["terraform/identity/main.tf"], "push"),
+                         (set(LAYERS), True, False))
+
+    def test_missing_history_and_full_runs(self):
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="push", BASE_SHA="missing"), \
+                patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 1)):
+            self.assertIsNone(changed_paths())
+        for event in ("push", "workflow_dispatch", "workflow_run"):
+            with patch.dict(os.environ, GITHUB_EVENT_NAME=event, BASE_SHA=""):
+                self.assertEqual(select(changed_paths(), event), (set(LAYERS), True, False))
+        self.assertEqual(select(None, "pull_request"), (set(LAYERS), False, True))
+
+    def test_blocked_lifecycle_states(self):
+        variable = Mock()
+        for state in (None, "false", "destroying"):
+            variable.read.return_value = state
+            self.assertFalse(transition("check-apply", variable))
+            with self.assertRaises(RuntimeError):
+                transition("require-apply", variable)
+        variable.read.return_value = "true"
+        self.assertTrue(transition("check-apply", variable))
+        variable.read.return_value = "unknown"
+        with self.assertRaises(RuntimeError):
+            transition("check-apply", variable)
+        variable.read.side_effect = OSError
+        with self.assertRaises(OSError):
+            transition("check-apply", variable)
+        variable.write.assert_not_called()
+
+
+def workflow(name):
+    path = Path(__file__).resolve().parents[1] / "workflows" / f"{name}.yml"
+    return yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+
+
+class DeploymentWorkflowTests(unittest.TestCase):
+    def test_only_eligible_calls_take_the_shared_lock(self):
+        entry = workflow("terraform")
+        self.assertNotIn("terraform-deploy", entry["concurrency"]["group"])
+        deploy = entry["jobs"]["deploy"]
+        self.assertEqual(deploy["needs"], "changes")
+        self.assertEqual(deploy["uses"], "./.github/workflows/terraform-deploy.yml")
+        for condition in ("needs.changes.outputs.deploy == 'true'", "github.event_name != 'pull_request'",
+                          "github.ref == format(", "workflow_run.conclusion == 'success'",
+                          "workflow_run.head_branch == github.event.repository.default_branch",
+                          "workflow_run.head_repository.full_name == github.repository"):
+            self.assertIn(condition, deploy["if"])
+        for name in ("terraform-deploy", "hcloud-init", "pocket-id-enrollment", "terraform-destroy"):
+            lock = workflow(name)["concurrency"]
+            self.assertIn("terraform-deploy", lock["group"])
+            self.assertEqual(lock["cancel-in-progress"], "false")
+            self.assertEqual(lock.get("queue", "single"), "single")
+
+    def test_one_revision_and_no_bypass_after_partial_failure(self):
+        jobs = workflow("terraform-deploy")["jobs"]
+        gate = jobs["gate"]
+        source = next(step for step in gate["steps"] if step.get("id") == "source")
+        self.assertEqual(source["with"]["ref"], "${{ github.ref }}")
+        self.assertEqual(gate["outputs"]["revision"], "${{ steps.source.outputs.commit }}")
+        self.assertIn("check-apply", gate["steps"][-1]["run"])
+        validate = jobs["validate"]
+        self.assertEqual(validate["needs"], "gate")
+        self.assertIn("needs.gate.outputs.enabled == 'true'", validate["if"])
+        self.assertEqual(validate["strategy"]["matrix"]["layer"], list(LAYERS))
+        revision = "${{ needs.gate.outputs.revision }}"
+        self.assertEqual(validate["steps"][0]["with"]["ref"], revision)
+        previous = "validate"
+        for layer in LAYERS:
+            job = jobs[layer]
+            self.assertEqual(job["needs"], ["gate", previous])
+            self.assertNotIn("if", job)  # Default success() must propagate failure and skips.
+            self.assertEqual(job["with"], {"revision": revision, "layer": layer})
+            previous = layer
+        steps = workflow("terraform-layer")["jobs"]["apply"]["steps"]
+        self.assertEqual(steps[0]["with"]["ref"], "${{ inputs.revision || github.sha }}")
+        self.assertIn("require-$OPERATION", steps[1]["run"])
+        apply = next(step for step in steps if "terraform_apply.py" in step.get("run", ""))
+        self.assertIn("steps.pocket.outputs.deferred != 'true'", apply["if"])
+        self.assertIn("inputs.enrollment != 'restrict'", apply["if"])
