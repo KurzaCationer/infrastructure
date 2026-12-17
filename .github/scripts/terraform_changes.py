@@ -32,7 +32,9 @@ def select(paths):
     for path in paths:
         if path.startswith(("argocd/", "terraform/bootstrap/charts/")):
             manifests = True
-        if path == ".github/scripts/check_manifests.py":
+        if path in (".github/scripts/check_manifests.py", ".github/workflows/pocket-id-enrollment.yml",
+                    "scripts/backup-pocket-id.py", "scripts/restore-pocket-id.py",
+                    "scripts/tests/test_pocket_id_backup.py"):
             manifests = True
         elif path.startswith((".github/scripts/", ".github/workflows/terraform")):
             return set(LAYERS), LAYERS[0], True

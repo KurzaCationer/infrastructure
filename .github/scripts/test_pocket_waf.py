@@ -9,8 +9,7 @@ class EnrollmentWorkflow(unittest.TestCase):
     def setUp(self):
         self.ip = "1.1.1.1"
         self.enterContext(patch.dict(os.environ, POCKET_OPERATOR_IP=self.ip,
-                                     CLAIM_UID="one", GITHUB_RUN_ATTEMPT="1",
-                                     CONFIRMATION="verified-both-passkeys"))
+                                     CLAIM_UID="one", GITHUB_RUN_ATTEMPT="1"))
         self.claim = {"metadata": {"uid": "one", "resourceVersion": "23"},
                       "status": {"phase": "Bound"}}
         self.rule = {**waf.rule(self.ip, True), "id": "managed"}
@@ -66,8 +65,14 @@ class EnrollmentWorkflow(unittest.TestCase):
         waf.run("bootstrap")
         self.assertEqual(self.api.call_count, 2)
 
-    def test_reject_stale_claim_or_missing_confirmation(self):
-        for key in ("CLAIM_UID", "CONFIRMATION", "GITHUB_RUN_ATTEMPT"):
+    def test_reject_mismatched_restore_target_before_changing_waf(self):
+        with patch.dict(os.environ, CLAIM_UID="other"), self.assertRaises(RuntimeError):
+            waf.run("restrict")
+        self.api.assert_not_called()
+        self.record.assert_not_called()
+
+    def test_reject_stale_claim_or_rerun(self):
+        for key in ("CLAIM_UID", "GITHUB_RUN_ATTEMPT"):
             with patch.dict(os.environ, {key: ""}):
                 self.api.side_effect = [self.rules]
                 with self.assertRaises((ValueError, RuntimeError)):

@@ -148,7 +148,12 @@ def record(claim, release):
 
 
 def run(mode):
+    if mode not in ("bootstrap", "restrict", "release", "adopt"):
+        raise ValueError("Unknown Pocket ID enrollment action.")
     claim = get_claim()
+    if mode == "restrict" and os.environ.get("CLAIM_UID"):
+        if not claim or claim["metadata"]["uid"] != os.environ["CLAIM_UID"]:
+            raise RuntimeError("Unexpected PVC. Check the restore target.")
     if mode == "bootstrap" and claim and approved(claim):
         return
     ruleset = api("GET", ENTRY)
@@ -159,13 +164,11 @@ def run(mode):
         configure(ruleset, True)
         if claim and mode == "restrict":
             record(claim, False)
-        print("Enrollment restriction verified. Check propagation from another network.")
+        print("Cloudflare enrollment rule verified.")
         return
 
-    if mode not in ("release", "adopt") or os.environ["CONFIRMATION"] != "verified-both-passkeys":
-        raise ValueError("Confirm administrator ownership and both passkeys.")
     if os.environ["GITHUB_RUN_ATTEMPT"] != "1":
-        raise RuntimeError("Start a fresh dispatch after verifying both passkeys.")
+        raise RuntimeError("Start a fresh enrollment dispatch for the current claim.")
     if not claim or claim["metadata"]["uid"] != os.environ["CLAIM_UID"]:
         raise RuntimeError("Unexpected PVC. Verify enrollment again.")
     if claim["status"]["phase"] != "Bound" or claim["metadata"].get("deletionTimestamp"):
