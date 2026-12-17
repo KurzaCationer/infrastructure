@@ -14,7 +14,7 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 from urllib.error import HTTPError
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[1]
@@ -371,83 +371,140 @@ class RestoreScriptTests(unittest.TestCase):
         mock_pf.assert_not_called()
         self.assertEqual(mock_run.call_count, 2)
 
-    def test_reconcile_identity_imports_group_and_deletes_stale_client_on_fresh_rebuild(self):
-        api_key_b64 = base64.b64encode(b"pocket-api-token").decode("ascii")
-        k = FakeKubectl(
-            {
-                ("-n", "pocket-id", "get", "secret", "pocket-id"): {
-                    "data": {"api-key": api_key_b64}
-                }
+    def run_identity(self, *, tracked="", client_id="argocd", answer="replace",
+                     import_status=0, saved_group="grp-argocd-123", concurrent_apply=False):
+        k = FakeKubectl({
+            ("-n", "pocket-id", "get", "secret", "pocket-id"): {
+                "data": {"api-key": base64.b64encode(b"test-token").decode()}
             }
-        )
-        tf_outputs = [
-            subprocess.CompletedProcess(["terraform"], 0, stdout="", stderr=""),  # init
-            subprocess.CompletedProcess(["terraform"], 0, stdout="", stderr=""),  # state list (empty)
-            subprocess.CompletedProcess(["terraform"], 0, stdout="Import successful!", stderr=""),  # import
-        ]
+        })
+        self.events = []
+        self.base = "http://127.0.0.1:19000"
 
-        api_calls: list[tuple[str, str]] = []
+        def fake_tf(cmd, **kwargs):
+            nonlocal tracked
+            self.events.append(cmd[2])
+            if cmd[2] == "import":
+                self.assertEqual(cmd[-2:], ["pocketid_group.argocd_admins", "grp-argocd-123"])
+                self.assertEqual(kwargs["env"]["POCKETID_BASE_URL"], self.base)
+                self.assertEqual(kwargs["env"]["POCKETID_API_TOKEN"], "test-token")
+                self.assertNotIn("test-token", " ".join(cmd))
+                config = Path(next(arg.split("=", 1)[1] for arg in cmd if arg.startswith("-config=")))
+                self.assertNotIn("test-token", (config / "main.tf").read_text())
+                if import_status == 0:
+                    tracked += "\npocketid_group.argocd_admins"
+                if concurrent_apply:
+                    tracked += "\npocketid_client.argocd"
+                return subprocess.CompletedProcess(cmd, import_status, stdout="", stderr="failed test-token")
+            return subprocess.CompletedProcess(cmd, 0, stdout=tracked if cmd[2] == "state" else "", stderr="")
 
-        def fake_api(base_url, api_key, method, path):
-            api_calls.append((method, path))
-            if method == "GET" and path.startswith("/api/admin/oidc/clients"):
-                return {"data": [{"id": "argocd", "name": "Argo CD"}]}
-            if method == "DELETE" and path == "/api/admin/oidc/clients/argocd":
+        def fake_api(base, key, method, path, **kwargs):
+            self.assertEqual((base, key), (self.base, "test-token"))
+            self.events.append((method, path))
+            if method == "GET" and path == "/api/admin/user-groups?search=argocd-admins":
+                return {"data": [{"name": "argocd-admins", "id": "grp-argocd-123"}]}
+            if method == "GET" and path == "/api/admin/clients/argocd":
+                return {"id": client_id, "name": "Argo CD"} if client_id else None
+            if method == "DELETE" and path == "/api/admin/clients/argocd":
                 return None
             raise AssertionError(f"Unexpected API call: {method} {path}")
 
-        @contextlib.contextmanager
-        def fake_pf(_k):
-            yield "http://127.0.0.1:19999"
-
-        fake_resp = MagicMock()
-        fake_resp.status = 200
-        fake_resp.__enter__.return_value = fake_resp
-
         with (
             patch.object(restore_mod, "require_tools"),
-            patch.object(
-                restore_mod,
-                "gh_variable_get",
-                side_effect=["bucket-1", "eu-central-1", "org-uuid", "https://api.bitwarden.com", "https://identity.bitwarden.com"],
-            ),
-            patch.object(restore_mod.subprocess, "run", side_effect=tf_outputs) as mock_run,
-            patch.object(restore_mod, "port_forward_pocket_id", side_effect=fake_pf),
+            patch.object(restore_mod, "gh_variable_get", side_effect=["bucket", "eu-central-1"]),
+            patch.object(restore_mod.subprocess, "run", side_effect=fake_tf),
+            patch.object(restore_mod, "port_forward_pocket_id", return_value=contextlib.nullcontext(self.base)),
             patch.object(restore_mod, "pocket_api_request", side_effect=fake_api),
-            patch.object(restore_mod, "urlopen", return_value=fake_resp),
-            patch.dict(os.environ, {"BWS_ACCESS_TOKEN": "bws-tok"}, clear=True),
+            patch.object(restore_mod, "urlopen", side_effect=AssertionError("unexpected public request")),
+            patch("builtins.input", return_value=answer) as prompt,
         ):
             restore_mod.reconcile_identity_for_fresh_rebuild(
-                k,
-                SCRIPTS_DIR.parent,
-                "KurzaCationer/infrastructure",
-                [{"argocd_admins_group_id": "grp-argocd-123"}],
+                k, SCRIPTS_DIR.parent, "owner/repo", [{"argocd_admins_group_id": saved_group}]
             )
+            return prompt.call_count
 
-        self.assertEqual(
-            api_calls,
-            [
-                ("GET", "/api/admin/oidc/clients?pagination[limit]=100"),
-                ("DELETE", "/api/admin/oidc/clients/argocd"),
-            ],
-        )
-        import_cmd = mock_run.call_args_list[2].args[0]
-        self.assertIn("import", import_cmd)
-        self.assertIn("pocketid_group.argocd_admins", import_cmd)
-        self.assertIn("grp-argocd-123", import_cmd)
-        self.assertEqual(mock_run.call_args_list[2].kwargs["env"]["BW_ACCESS_TOKEN"], "bws-tok")
+    def test_import_through_port_forward_before_client_replacement(self):
+        self.assertEqual(self.run_identity(), 1)
+        self.assertEqual(self.events, [
+            "init", "state", ("GET", "/api/admin/user-groups?search=argocd-admins"), "import",
+            ("GET", "/api/admin/clients/argocd"), "state",
+            ("GET", "/api/admin/clients/argocd"), ("DELETE", "/api/admin/clients/argocd"),
+        ])
 
-    def test_pocket_api_fallback_on_404(self):
-        def fake_req(_base, _key, method, path):
-            if path.startswith("/api/admin/"):
-                raise HTTPError(path, 404, "Not Found", {}, None)
-            return {"data": [{"id": "ok"}]}
+    def test_concurrent_apply_stops_replacement(self):
+        with self.assertRaisesRegex(restore_mod.RestoreError, "Unexpected identity state"):
+            self.run_identity(concurrent_apply=True)
+        self.assertNotIn(("DELETE", "/api/admin/clients/argocd"), self.events)
 
-        with patch.object(restore_mod, "pocket_api_request", side_effect=fake_req):
-            res = restore_mod.pocket_api_with_fallback(
-                "http://127.0.0.1:1411", "key", "GET", ("/api/admin/oidc/clients", "/api/oidc/clients")
-            )
-        self.assertEqual(res, {"data": [{"id": "ok"}]})
+    def test_failed_import_leaves_client_alone(self):
+        with self.assertRaisesRegex(restore_mod.RestoreError, "client unchanged") as error:
+            self.run_identity(import_status=1)
+        self.assertNotIn("test-token", str(error.exception))
+        self.assertEqual(self.events[-1], "import")
+
+    def test_mismatched_group_blocks_import(self):
+        with self.assertRaisesRegex(restore_mod.RestoreError, "does not match"):
+            self.run_identity(saved_group="another-group")
+        self.assertNotIn("import", self.events)
+
+    def test_client_replacement_requires_exact_id_and_confirmation(self):
+        for kwargs in ({"client_id": "unrelated"}, {"answer": "no"}):
+            with self.assertRaises(restore_mod.RestoreError):
+                self.run_identity(**kwargs)
+            self.assertEqual(self.events[-1], ("GET", "/api/admin/clients/argocd"))
+
+    def test_retry_after_replacement_skips_duplicate_import_and_delete(self):
+        self.assertEqual(self.run_identity(tracked="pocketid_group.argocd_admins", client_id=None), 0)
+        self.assertEqual(self.events, ["init", "state", ("GET", "/api/admin/clients/argocd")])
+
+    def test_only_optional_client_lookup_accepts_404(self):
+        url = "http://127.0.0.1:1411"
+        path = "/api/admin/clients/argocd"
+        with patch.object(restore_mod, "urlopen", side_effect=HTTPError(url, 404, "Not Found", {}, None)):
+            self.assertIsNone(restore_mod.pocket_api_request(url, "key", "GET", path, allow_missing=True))
+            for method in ("GET", "DELETE"):
+                with self.assertRaisesRegex(restore_mod.RestoreError, "HTTP 404"):
+                    restore_mod.pocket_api_request(url, "key", method, path)
+        with patch.object(restore_mod, "urlopen", side_effect=HTTPError(url, 403, "Forbidden", {}, None)):
+            with self.assertRaisesRegex(restore_mod.RestoreError, "HTTP 403"):
+                restore_mod.pocket_api_request(url, "key", "GET", path, allow_missing=True)
+
+    def test_resume_refuses_approved_claim_before_restricting_access(self):
+        claim = {"metadata": {"uid": "one", "annotations": {restore_mod.APPROVAL_ANNOTATION: "one"}},
+                 "status": {"phase": "Bound"}}
+        k = FakeKubectl({("-n", "pocket-id", "get", "pvc", "pocket-id-data"): claim})
+        with (
+            patch.object(restore_mod, "require_tools"),
+            patch.object(restore_mod, "resolve_kubeconfig", return_value=Path("test")),
+            patch.object(restore_mod, "Kubectl", return_value=k),
+            patch.object(restore_mod, "restrict_access") as restrict,
+            self.assertRaisesRegex(restore_mod.RestoreError, "already approved"),
+        ):
+            restore_mod.main(["--resume-identity"])
+        restrict.assert_not_called()
+
+    def test_resume_only_reconciles_identity_and_offers_release(self):
+        for answer in ("y", ""):
+            k = FakeKubectl({("-n", "pocket-id", "get", "pvc", "pocket-id-data"):
+                             {"metadata": {"uid": "one"}, "status": {"phase": "Bound"}}})
+            with (
+                patch.object(restore_mod, "require_tools"),
+                patch.object(restore_mod, "resolve_kubeconfig", return_value=Path("test")),
+                patch.object(restore_mod, "Kubectl", return_value=k),
+                patch.object(restore_mod, "restrict_access") as restrict,
+                patch.object(restore_mod, "reconcile_identity_for_fresh_rebuild") as reconcile,
+                patch.object(restore_mod, "publish") as publish,
+                patch.object(restore_mod, "decrypt_and_validate_backup", side_effect=AssertionError),
+                patch.object(restore_mod, "stage_data_volume", side_effect=AssertionError),
+                patch.object(restore_mod, "reconcile_encryption_key", side_effect=AssertionError),
+                patch("builtins.input", side_effect=["resume", answer]),
+            ):
+                self.assertEqual(restore_mod.main(["--resume-identity", "--repository", "owner/repo"]), 0)
+            restrict.assert_called_once_with(k, "owner/repo", "one")
+            reconcile.assert_called_once_with(k, SCRIPTS_DIR.parent, "owner/repo", [])
+            self.assertEqual(publish.call_count, int(answer == "y"))
+            self.assertEqual(k.calls[-1][-1], "healthcheck")
+            self.assertFalse(k.patches)
 
     def test_dispatch_watches_only_our_request(self):
         runs = json.dumps([

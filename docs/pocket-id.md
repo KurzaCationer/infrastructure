@@ -136,10 +136,32 @@ Keep the original identity state and client secret whenever possible.
 
 After health and identity checks, answer **yes** to reopen public access
 or press Enter to stay restricted. You decide which sign-in checks to run.
-The script handles workflow dispatch and waits for completion. Use
-`--release` or `--keep-restricted` to choose in advance. The `--yes` flag
+Use `--release` or `--keep-restricted` to choose in advance. The `--yes` flag
 only skips the overwrite prompt. Use `--release-only` to release later
 without repeating the restore.
+
+### Resume interrupted identity recovery
+
+If the volume restore succeeded but identity reconciliation stopped, keep
+Pocket ID restricted. Confirm the target cluster and restored database before
+running this command. It uses the running database and does not check the
+group ID against an archive or restore the volume or encryption key again.
+
+```sh
+python3 scripts/restore-pocket-id.py --resume-identity
+```
+
+Check the kubeconfig and claim UID, then type `resume`. The script refuses
+an already approved claim, reapplies the restriction and checks Pocket ID
+health. It imports the missing administrator group through a private port
+forward before offering to remove an untracked Argo CD client.
+
+Keep local Argo CD admin access. Typing `replace` removes the client and
+interrupts SSO until release provisions a new secret. The script rechecks
+Terraform state and the client after confirmation. Avoid concurrent identity
+changes during recovery. Use `--keep-restricted` to defer release.
+
+### Upgrade precautions
 
 Deleting the namespace or PVC can delete live data. Retired resources require
 manual removal.
