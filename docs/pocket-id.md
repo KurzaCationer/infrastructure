@@ -7,11 +7,15 @@ Pocket ID is served at `https://auth.kurza.nl`. Cloudflare must use **Full
 
 The first visitor can claim the administrator account. Configure the
 [Actions settings](setup.md) before deploying. Use a dedicated, stable egress
-IP. Everyone sharing that IP can reach setup. Keep local Argo CD admin access.
+IP for each protocol you use. Everyone sharing an allowed IP can reach setup.
+Keep local Argo CD admin access.
 
 On a fresh install **Terraform Apply** creates or re-enables the first Cloudflare
 custom block rule (`kurza_pocket_id_enrollment`) before bootstrap. It covers
-the entire hostname except `POCKET_OPERATOR_IP`. Identity provisioning waits
+the entire hostname except for addresses in `POCKET_OPERATOR_IP`. Enter one
+public address per line in the same secret. Include both your IPv4 and IPv6
+addresses if your browser can use either. Blank lines and duplicates are
+ignored. A CIDR range or invalid line stops the update. Identity provisioning waits
 for approval. Keep DNS proxied, the origin restricted to Cloudflare and the
 rule first. Remove any conflicting allow or bypass policies.
 

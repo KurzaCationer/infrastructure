@@ -91,7 +91,7 @@ Configure repository Actions secrets and variables:
 | Variable | `HCLOUD_INITIALIZED` | Workflow-managed; absent or `false` until initialization succeeds |
 | Secret | `BWS_ACCESS_TOKEN` | Provisioning machine-account token |
 | Secret | `BWS_OPERATOR_ACCESS_TOKEN` | Operator machine-account token |
-| Secret | `POCKET_OPERATOR_IP` | One public IPv4 or IPv6 address used exclusively by the enrollment operator |
+| Secret | `POCKET_OPERATOR_IP` | Public IPv4 and/or IPv6 addresses used exclusively by the enrollment operator, one per line |
 | Variable | `BWS_ORGANIZATION_ID` | Organization UUID |
 | Variable | `BWS_IDENTITY_PROJECT_ID` | Identity project UUID |
 | Variable | `BWS_SECRET_IDS` | Cluster credential and WAF token UUIDs, JSON below |

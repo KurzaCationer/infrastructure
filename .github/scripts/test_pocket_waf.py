@@ -129,6 +129,22 @@ class EnrollmentWorkflow(unittest.TestCase):
             waf.run("release")
         self.assertTrue(self.api.call_args_list[-2].args[2]["enabled"])
 
+    def test_dual_stack_operator(self):
+        ipv6 = "2606:4700:4700::1111"
+        addresses = " 2606:4700:4700:0:0:0:0:1111 \r\n\r\n1.1.1.1\r\n" + ipv6
+        expected = self.rule["expression"][:-1] + f" and ip.src ne {ipv6})"
+        self.assertEqual(waf.rule(addresses, True)["expression"], expected)
+        self.assertEqual(waf.rule(f"{self.ip}\n{ipv6}", False)["expression"], expected)
+        self.assertEqual(waf.rule(f"{self.ip}\n{self.ip}\n", True)["expression"],
+                         self.rule["expression"])
+
+    def test_invalid_line_prevents_update(self):
+        for addresses in (" \r\n", "1.1.1.1\n10.0.0.1", "1.1.1.1\ninvalid",
+                          "1.1.1.1\n2606:4700:4700::1111%eth0"):
+            with patch.dict(os.environ, POCKET_OPERATOR_IP=addresses), self.assertRaises(ValueError):
+                waf.configure(self.rules, True)
+        self.api.assert_not_called()
+
     def test_invalid_operator(self):
         for address in ("", "10.0.0.1", "1.1.1.1/24", "1.1.1.1 or true"):
             with self.assertRaises(ValueError):
