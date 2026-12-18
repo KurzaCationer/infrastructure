@@ -34,15 +34,30 @@ Enable MagicDNS and HTTPS certificates. Reserve the Service name `argocd`.
 Restrict both federated identities to this repository's default branch.
 Record each client ID and configured audience in GitHub.
 
-Define tag owners for `tag:ci` and `tag:kurza-cluster`. Permit administrators
-and `tag:ci` to reach cluster nodes on TCP 22 and 6443.
+### Cluster access policy
 
-Merge the following into the tailnet policy, replacing the administrator address.
-Existing grants still apply.
+Cloud-init starts [Tailscale SSH](https://tailscale.com/docs/features/tailscale-ssh)
+before Terraform connects. Keep `enable_tailscale_ssh = true` and both public
+firewall sources null in [main.tf](../terraform/cluster/main.tf). Port 22 on
+the node's Tailscale address is handled by `tailscaled`. A network grant permits
+the connection and a separate SSH rule authorizes the Unix login. Port 6443
+still requires Kubernetes credentials.
+
+The example uses the tailnet owner as the operator. Use an explicit group of
+approved operators if needed and test each login. Only the runner gets
+unattended root access. A tagged source cannot complete an interactive
+`check`. Restrict who can assign `tag:ci` or change the federation trust.
+
+Merge the relevant entries into the policy maintained for your tailnet.
+Replace `you@example.com` with the owner's actual login. Review existing grants,
+ACLs and SSH rules for wider access, including wildcard rules. Adding a narrow
+grant leaves wider ones in effect.
 
 ```json
 {
   "tagOwners": {
+    "tag:ci": ["autogroup:owner"],
+    "tag:kurza-cluster": ["autogroup:owner"],
     "tag:kurza-k8s-operator": ["autogroup:admin"],
     "tag:kurza-k8s-proxy": ["tag:kurza-k8s-operator"],
     "tag:kurza-argocd": ["tag:kurza-k8s-operator"]
@@ -54,20 +69,58 @@ Existing grants still apply.
   },
   "grants": [
     {
+      "src": ["tag:ci", "autogroup:owner"],
+      "dst": ["tag:kurza-cluster"],
+      "ip": ["tcp:22", "tcp:6443"]
+    },
+    {
       "src": ["you@example.com"],
       "dst": ["svc:argocd", "tag:kurza-k8s-proxy"],
       "ip": ["tcp:443"]
     }
+  ],
+  "ssh": [
+    {
+      "action": "accept",
+      "src": ["tag:ci"],
+      "dst": ["tag:kurza-cluster"],
+      "users": ["root"]
+    },
+    {
+      "action": "check",
+      "src": ["autogroup:owner"],
+      "dst": ["tag:kurza-cluster"],
+      "users": ["root"]
+    }
+  ],
+  "tests": [
+    {"src": "tag:ci", "proto": "tcp", "accept": ["tag:kurza-cluster:22", "tag:kurza-cluster:6443"]},
+    {"src": "you@example.com", "proto": "tcp", "accept": ["tag:kurza-cluster:22", "tag:kurza-cluster:6443"]},
+    {"src": "tag:kurza-k8s-proxy", "proto": "tcp", "deny": ["tag:kurza-cluster:22", "tag:kurza-cluster:6443"]}
+  ],
+  "sshTests": [
+    {"src": "tag:ci", "dst": ["tag:kurza-cluster"], "accept": ["root"], "deny": ["nobody"]},
+    {"src": "you@example.com", "dst": ["tag:kurza-cluster"], "check": ["root"]},
+    {"src": "tag:kurza-k8s-proxy", "dst": ["tag:kurza-cluster"], "deny": ["root"]}
   ]
 }
 ```
 
 Use a dedicated proxy tag if additional proxies need different access.
 
+Run the [policy tests](https://tailscale.com/docs/reference/syntax/policy-file#tests)
+against the complete policy in Tailscale before deployment. The `deny` entries
+are assertions. They do not revoke access. Confirm the tested revision is live
+and check the attached Hetzner firewall for any public TCP 22 or 6443 rule,
+including IPv6 and port ranges. Verify [console recovery](access.md#hetzner-console-recovery)
+before changing access and follow the [rebuild checks](access.md#rebuild-verification).
+
 ## Bitwarden
 
 Store the Hetzner Read & Write API token, SSH public key and matching unencrypted
-private key in Secrets Manager. Store the Tailscale operator OAuth client ID and
+private key in Secrets Manager. Keep both SSH inputs for kube-hetzner and the
+Terraform provisioners. Supplying the key does not establish how a session
+authenticated. Store the Tailscale operator OAuth client ID and
 secret as separate records. Create an identity project for generated secrets.
 Store a dedicated Cloudflare WAF token in Bitwarden with Zone Read and Zone
 WAF Edit limited to the zone serving Pocket ID. Actions resolves the zone
