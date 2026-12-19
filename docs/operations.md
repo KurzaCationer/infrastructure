@@ -44,7 +44,7 @@ Use Cloudflare Full (strict), Universal SSL and proxied DNS. Give each DNS token
 | kurza.nl, dylannas.nl | external-dns | kurza-infrastructure | infrastructure.kurza.nl/public-dns |
 | melanievandegraaf.nl | external-dns-melanie | tenchi-infrastructure | infrastructure.melanievandegraaf.nl/public-dns |
 
-ExternalDNS retains retired records. Inspect A, AAAA and ownership TXT records before removing them. Keep [firewall ranges](../terraform/cluster/cloudflare.tf) aligned with Cloudflare. Check that the direct origin rejects public 80 and 443 from outside the proxy ranges.
+ExternalDNS retains retired records. Inspect A, AAAA and ownership TXT records before removing them. Keep [firewall ranges](../terraform/layers/01-cluster/cloudflare.tf) aligned with Cloudflare. Check that the direct origin rejects public 80 and 443 from outside the proxy ranges.
 
 The [portfolio route](https://github.com/tenchi-of-darkness/showcase-portfolio/blob/2a4baf50c3e5df30f91c36a03943e2d88bc06094/kubernetes/frontend-httproute.yaml) requests both the apex and www but names only the apex listener. Check both hosts separately. For www, the portfolio source should reference the wildcard listener as well or omit sectionName to allow matching both listeners. The portfolio deployment branch is maintained separately.
 

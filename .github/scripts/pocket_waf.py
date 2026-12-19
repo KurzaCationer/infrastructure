@@ -273,7 +273,7 @@ if __name__ == "__main__":
                 except (ValueError, KeyError, TypeError, AttributeError):
                     sys.exit("Unable to read cluster credentials from state.")
             else:
-                subprocess.run(["terraform", "-chdir=terraform/cluster", "output", "-raw", "kubeconfig"],
+                subprocess.run(["terraform", "-chdir=terraform/layers/01-cluster", "output", "-raw", "kubeconfig"],
                                stdout=target, check=True)
             if not target.tell():
                 sys.exit("Empty cluster credentials")

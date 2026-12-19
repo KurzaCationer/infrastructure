@@ -51,11 +51,12 @@ runs:
           : "${TF_VAR_tailscale_operator_secret_ids:?Set BWS_OPERATOR_SECRET_IDS}"
           : "${TF_VAR_bitwarden_secret_ids:?Set BWS_SECRET_IDS}"
         fi
-        layers=(cluster bootstrap identity)
-        if [[ "$OPERATION" == release || "$OPERATION" == adopt ]]; then layers=(identity); fi
-        for layer in "${layers[@]}"; do
-          init "terraform/$layer"
-          terraform -chdir="terraform/$layer" validate -no-color
+        layers=(01-cluster 02-bootstrap 03-identity)
+        if [[ "$OPERATION" == release || "$OPERATION" == adopt ]]; then layers=(03-identity); fi
+        for layer_dir in "${layers[@]}"; do
+          layer="${layer_dir#*-}"
+          init "terraform/layers/$layer_dir"
+          terraform -chdir="terraform/layers/$layer_dir" validate -no-color
           if [[ "$OPERATION" == deploy || ( "$OPERATION" == destroy && "$STATUS" == enabled ) ]]; then
             python3 .github/scripts/terraform_apply.py check-state "$layer"
           fi

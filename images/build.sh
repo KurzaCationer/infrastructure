@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Use the exact Packer bundle shipped with the pinned kube-hetzner module.
 set -euo pipefail
-cd "$(dirname "$0")/../terraform/cluster"
+cd "$(dirname "$0")/../terraform/layers/01-cluster"
 arch=${1:-arm}
 case "$arch" in arm|x86|both|verify) ;; *) echo "Expected arm, x86, both or verify" >&2; exit 2 ;; esac
 

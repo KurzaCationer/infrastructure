@@ -32,7 +32,7 @@ from the initialized cluster backend. Confirm it matches the current server
 in Hetzner and Tailscale, especially after replacement.
 
 ```sh
-host=$(terraform -chdir=terraform/cluster output -raw control_plane_hostname)
+host=$(terraform -chdir=terraform/layers/01-cluster output -raw control_plane_hostname)
 tailscale ssh "root@$host"
 ```
 
@@ -57,10 +57,10 @@ Keep raw state, journals, identity details and sign-in links private.
    check, starting with kube-hetzner's `terraform_data.initial_readiness`.
    The workflow suppresses provider output. A successful apply alone cannot
    identify the SSH server. If evidence is missing, record that as unverified.
-3. After the fresh cluster apply, run `terraform -chdir=terraform/cluster state list`.
+3. After the fresh cluster apply, run `terraform -chdir=terraform/layers/01-cluster state list`.
    Check for `initial_readiness`, and `module.tailscale_upgrade.terraform_data.tailscale_version` on the new node. Verify
    `tailscale version --daemon` matches the pin in
-   [main.tf](../terraform/cluster/main.tf).
+   [main.tf](../terraform/layers/01-cluster/main.tf).
 4. Verify the operator login above and run the probe below. Repeat it with
    the original invocation ID on the **same node** after an actual
    [daemon update](development.md#dependency-updates). Check the journal for

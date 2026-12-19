@@ -9,7 +9,7 @@ The key also exists in bootstrap Terraform state.
 If state is lost and the Bitwarden record survives, import it before applying:
 
 ```sh
-terraform -chdir=terraform/bootstrap import bitwarden-secrets_secret.pocket_id_encryption EXISTING_BITWARDEN_SECRET_UUID
+terraform -chdir=terraform/layers/02-bootstrap import bitwarden-secrets_secret.pocket_id_encryption EXISTING_BITWARDEN_SECRET_UUID
 ```
 
 Requires the [bootstrap inputs and credentials](development.md#bootstrap).

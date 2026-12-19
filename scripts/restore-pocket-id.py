@@ -4,7 +4,7 @@
 Decrypts and verifies the archive before mutating the cluster, ensures Cloudflare
 enrollment restriction is active during restore, reconciles the Bitwarden
 encryption key on fresh rebuilds (via bws), restores /app/data with Argo CD
-self-heal safely paused/resumed, reconciles empty terraform/identity state on
+self-heal safely paused/resumed, reconciles empty terraform/layers/03-identity state on
 fresh rebuilds, and lets the operator choose public access from the terminal.
 """
 
@@ -503,7 +503,7 @@ def identity_resources(identity_dir: Path) -> set[str]:
         capture_output=True, text=True, check=False,
     )
     if result.returncode:
-        raise RestoreError(f"terraform/identity state list failed: {result.stderr.strip()}")
+        raise RestoreError(f"terraform/layers/03-identity state list failed: {result.stderr.strip()}")
     return {line.strip() for line in result.stdout.splitlines() if line.strip()}
 
 
@@ -518,8 +518,8 @@ def reconcile_identity_for_fresh_rebuild(
     aws_region = gh_variable_get(repo, "AWS_REGION", required=True)
     assert state_bucket and aws_region
 
-    identity_dir = repo_root / "terraform" / "identity"
-    print("Checking terraform/identity remote state...", flush=True)
+    identity_dir = repo_root / "terraform" / "layers" / "03-identity"
+    print("Checking terraform/layers/03-identity remote state...", flush=True)
     init_proc = subprocess.run(
         [
             "terraform",
@@ -535,7 +535,7 @@ def reconcile_identity_for_fresh_rebuild(
         check=False,
     )
     if init_proc.returncode != 0:
-        raise RestoreError(f"terraform/identity init failed: {init_proc.stderr.strip()}")
+        raise RestoreError(f"terraform/layers/03-identity init failed: {init_proc.stderr.strip()}")
 
     tracked = identity_resources(identity_dir)
     has_group = "pocketid_group.argocd_admins" in tracked
@@ -596,9 +596,14 @@ def check(ok: bool, label: str) -> None:
 
 
 def read_state(layer: str) -> dict:
+    layer_dirs = {
+        "cluster": "01-cluster",
+        "bootstrap": "02-bootstrap",
+        "identity": "03-identity",
+    }
     root = Path(__file__).resolve().parents[1]
     result = subprocess.run(
-        ["terraform", f"-chdir={root / 'terraform' / layer}", "state", "pull"],
+        ["terraform", f"-chdir={root / 'terraform' / 'layers' / layer_dirs[layer]}", "state", "pull"],
         capture_output=True, timeout=60, check=False,
         env={**os.environ, "TF_LOG": "OFF", "CHECKPOINT_DISABLE": "1"},
     )
@@ -717,7 +722,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--skip-identity-reconcile",
         action="store_true",
-        help="Skip fresh-rebuild terraform/identity state check and reconciliation.",
+        help="Skip fresh-rebuild terraform/layers/03-identity state check and reconciliation.",
     )
     parser.add_argument(
         "--allow-empty-db",

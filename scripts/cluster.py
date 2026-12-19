@@ -41,7 +41,7 @@ def private_file(path):
 
 
 def fetch(path):
-    tf = ["terraform", f"-chdir={ROOT / 'terraform/cluster'}"]
+    tf = ["terraform", f"-chdir={ROOT / 'terraform/layers/01-cluster'}"]
     subprocess.run([*tf, "init", "-reconfigure", "-input=false", "-lockfile=readonly",
                     f"-backend-config=bucket={setting('TF_STATE_BUCKET')}",
                     f"-backend-config=region={setting('AWS_REGION')}"], check=True)

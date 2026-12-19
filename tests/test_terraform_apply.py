@@ -85,11 +85,16 @@ class SavedPlanTests(unittest.TestCase):
     def test_enabled_deployment_requires_server_and_protected_bootstrap(self):
         with (patch.dict(os.environ, STATUS="enabled", REBUILD="false"),
               patch.object(terraform_apply, "managed_resources", return_value={("unrelated", "ok")})):
-            for layer in ("cluster", "bootstrap"):
+            for layer in ("cluster", "01-cluster", "bootstrap", "02-bootstrap"):
                 with patch.object(Path, "cwd", return_value=Path(layer)), self.assertRaises(SystemExit):
                     terraform_apply.check_state()
-            with patch.object(Path, "cwd", return_value=Path("identity")):
-                terraform_apply.check_state()
+            for layer in ("identity", "03-identity"):
+                with patch.object(Path, "cwd", return_value=Path(layer)):
+                    terraform_apply.check_state()
+        self.assertEqual(
+            terraform_apply.LAYER_DIRS,
+            {"cluster": "01-cluster", "bootstrap": "02-bootstrap", "identity": "03-identity"},
+        )
 
     def test_invalid_plans(self):
         change = resource("terraform_data.invalid", ["update"])

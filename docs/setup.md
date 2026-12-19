@@ -38,7 +38,7 @@ Record each client ID and configured audience in GitHub.
 
 Cloud-init starts [Tailscale SSH](https://tailscale.com/docs/features/tailscale-ssh)
 before Terraform connects. Keep `enable_tailscale_ssh = true` and both public
-firewall sources null in [main.tf](../terraform/cluster/main.tf). Port 22 on
+firewall sources null in [main.tf](../terraform/layers/01-cluster/main.tf). Port 22 on
 the node's Tailscale address is handled by `tailscaled`. A network grant permits
 the connection and a separate SSH rule authorizes the Unix login. Port 6443
 still requires Kubernetes credentials.

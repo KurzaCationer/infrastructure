@@ -8,7 +8,16 @@ import sys
 from pathlib import Path
 
 PLAN = "deployment.tfplan"
+LAYER_DIRS = {
+    "cluster": "01-cluster",
+    "bootstrap": "02-bootstrap",
+    "identity": "03-identity",
+}
 OPTIONS = ("-input=false", "-no-color", "-lock-timeout=5m")
+
+
+def current_layer():
+    return re.sub(r"^\d+-", "", Path.cwd().name)
 ACTIONS = (["no-op"], ["read"], ["create"], ["update"], ["delete"],
            ["delete", "create"], ["create", "delete"])
 
@@ -103,7 +112,7 @@ def has_managed_resources():
 
 
 def check_state():
-    layer = Path.cwd().name
+    layer = current_layer()
     managed = managed_resources()
     status = os.environ["STATUS"]
     if status == "disabled" or os.getenv("REBUILD") == "true":
@@ -129,7 +138,7 @@ def run(operation):
         if not has_managed_resources():
             print("Layer already empty")
             return
-        if Path.cwd().name == "cluster":
+        if current_layer() == "cluster":
             os.environ["TF_VAR_tailscale_auth_key"] = "unused-for-destroy"
     if os.path.exists(PLAN):
         sys.exit("A saved deployment plan already exists. Review it before continuing.")
@@ -162,7 +171,7 @@ def _execute(operation):
 
 if __name__ == "__main__":
     operation, layer = sys.argv[1:]
-    if layer not in ("cluster", "bootstrap", "identity"):
+    if layer not in LAYER_DIRS:
         sys.exit("Unknown layer")
     if operation in ("apply", "check-state"):
         # Only installation and an explicit enrollment may provision protected objects.
@@ -170,5 +179,5 @@ if __name__ == "__main__":
             os.environ["STATUS"] = "enrollment"
         elif os.getenv("STATUS") not in {"disabled", "installing", "enabled"}:
             sys.exit("Missing deployment context. Apply blocked.")
-    os.chdir(Path(__file__).resolve().parents[2] / "terraform" / layer)
+    os.chdir(Path(__file__).resolve().parents[2] / "terraform" / "layers" / LAYER_DIRS[layer])
     run(operation)

@@ -1,18 +1,18 @@
 module "traefik" {
-  source = "../modules/traefik"
+  source = "../../modules/traefik"
 
   public_ingress_ipv4 = data.terraform_remote_state.cluster.outputs.public_ingress_ipv4
 }
 
 module "bitwarden_operator" {
-  source = "../modules/bitwarden-operator"
+  source = "../../modules/bitwarden-operator"
 
   api_url      = var.bitwarden_api_url
   identity_url = var.bitwarden_identity_url
 }
 
 module "tailscale_operator" {
-  source = "../modules/tailscale-operator"
+  source = "../../modules/tailscale-operator"
 
   namespace                 = kubernetes_namespace_v1.platform["tailscale"].metadata[0].name
   bitwarden_organization_id = var.bitwarden_organization_id
@@ -22,7 +22,7 @@ module "tailscale_operator" {
 }
 
 module "argocd" {
-  source = "../modules/argocd"
+  source = "../../modules/argocd"
 
   url                   = local.argocd_url
   admin_group           = local.argocd_admin_group

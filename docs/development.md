@@ -6,10 +6,10 @@ Use Terraform 1.16.6 or later in the 1.x series, Python 3.12+, PyYAML, Bash, kub
 export PYTHONPATH=.github/scripts
 python3 -m unittest discover -s tests
 terraform fmt -check -recursive terraform
-for layer in cluster bootstrap identity; do
-  terraform -chdir=terraform/$layer init -backend=false -input=false -lockfile=readonly
-  terraform -chdir=terraform/$layer validate
-  terraform -chdir=terraform/$layer test
+for layer in terraform/layers/*; do
+  terraform -chdir="$layer" init -backend=false -input=false -lockfile=readonly
+  terraform -chdir="$layer" validate
+  terraform -chdir="$layer" test
 done
 for module in terraform/modules/*; do
   terraform -chdir="$module" init -backend=false -input=false
@@ -82,12 +82,12 @@ AWS credentials must read both cluster and bootstrap state.
 
 Local changes bypass the Actions lock and saved-plan guard. Use the [maintenance pause](operations.md#pause-and-resume) and review any planned replacement before proceeding. Use Deploy for initial provisioning so that the enrollment restriction is applied before Argo CD starts.
 
-Replace `LAYER` with `cluster`, `bootstrap` or `identity`:
+Replace `LAYER` with `01-cluster`, `02-bootstrap` or `03-identity`:
 
 ```sh
-terraform -chdir=terraform/LAYER init -reconfigure -backend-config="bucket=YOUR_BUCKET" -backend-config="region=YOUR_REGION"
-terraform -chdir=terraform/LAYER plan -out=deployment.tfplan
-terraform -chdir=terraform/LAYER apply deployment.tfplan
+terraform -chdir=terraform/layers/LAYER init -reconfigure -backend-config="bucket=YOUR_BUCKET" -backend-config="region=YOUR_REGION"
+terraform -chdir=terraform/layers/LAYER plan -out=deployment.tfplan
+terraform -chdir=terraform/layers/LAYER apply deployment.tfplan
 ```
 
 Commit provider lock files. Keep state, plans, credentials and local variable

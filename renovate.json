@@ -37,7 +37,7 @@
     {
       "customType": "regex",
       "managerFilePatterns": [
-        "terraform/cluster/main.tf"
+        "terraform/layers/01-cluster/main.tf"
       ],
       "matchStrings": [
         "tailscale_node_version\\s*=\\s*\"(?<currentValue>\\d+\\.\\d+\\.\\d+)\""
@@ -85,7 +85,7 @@
     {
       "customType": "regex",
       "managerFilePatterns": [
-        "terraform/cluster/main.tf"
+        "terraform/layers/01-cluster/main.tf"
       ],
       "matchStrings": [
         "gateway_api_version\\s*=\\s*\"(?<currentValue>v[\\d.]+)\""

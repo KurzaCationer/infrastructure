@@ -86,7 +86,7 @@ module "cluster" {
 }
 
 module "tailscale_upgrade" {
-  source = "../modules/tailscale-node-upgrade"
+  source = "../../modules/tailscale-node-upgrade"
 
   nodes             = local.tailscale_nodes
   tailscale_version = local.tailscale_node_version

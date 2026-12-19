@@ -11,7 +11,7 @@ import yaml
 
 import pocket_waf
 
-BOOTSTRAP = Path("terraform/bootstrap")
+BOOTSTRAP = Path("terraform/layers/02-bootstrap")
 # Independent expectations for the fresh_credentials fixture.
 ORGANIZATION = str(UUID(int=1))
 PUBLIC_IP = "192.0.2.10"
