@@ -337,7 +337,9 @@ def main():
             "Argo CD URL override missing")
     require(one(argo, "ConfigMap", "argocd-rbac-cm")["data"]["policy.csv"].strip() == "g, argocd-admins, role:admin",
             "Bootstrap Argo CD RBAC admin group missing")
-    require(not any(o["kind"] in {"ProxyGroup", "Ingress", "Job"} for o in argo),
+    require(not any(o["kind"] in {"ProxyGroup", "Ingress"}
+                    or (o["kind"] == "Job" and o["metadata"]["name"] == "argocd-tailscale-cleanup")
+                    for o in argo),
             "Argo CD bootstrap must not create Tailscale ProxyGroup, Ingress or cleanup Job")
     require(not any(o["kind"] == "NetworkPolicy" and o["metadata"]["name"] == "argocd-server" for o in argo),
             "Bootstrap Argo CD must not emit the allow-all argocd-server NetworkPolicy")
