@@ -58,8 +58,7 @@ run "fresh_credentials" {
       output.pocket_id.project_id == var.bitwarden_identity_project_id &&
       helm_release.argocd.namespace == "argocd" &&
       strcontains(helm_release.argocd.values[0], "g, argocd-admins, role:admin") &&
-      strcontains(helm_release.argocd.values[1], "argocd-tailscale-cleanup") &&
-      yamldecode(helm_release.argocd.values[2]).configs.cm.url == "https://argocd.test.ts.net"
+      yamldecode(helm_release.argocd.values[1]).configs.cm.url == "https://argocd.test.ts.net"
     )
     error_message = "Fresh bootstrap must initialize BWS auth in all five namespaces and wire Argo CD bootstrap."
   }

@@ -36,6 +36,9 @@ spec:
           value: /run/secrets/pocket-id/encryption-key
         - name: STATIC_API_KEY_FILE
           value: /run/secrets/pocket-id/api-key
+        # Enforce invitation-only registration; operator creates users and sends one-time links.
+        - name: ALLOW_USER_SIGNUPS
+          value: disabled
         # Only Cloudflare can reach the public origin; the Gateway routes here.
         - name: TRUSTED_PLATFORM
           value: CF-Connecting-IP

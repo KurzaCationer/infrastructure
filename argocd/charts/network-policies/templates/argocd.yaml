@@ -1,0 +1,25 @@
+# Restrict plaintext argocd-server HTTP ingress to the Tailscale ProxyGroup
+# namespace and intra-namespace Argo CD components. The Argo CD chart's own
+# argocd-server NetworkPolicy is disabled in argocd/values/argocd.yaml because
+# it emits an allow-all ingress rule.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: argocd-server-ingress
+  namespace: argocd
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: argocd-server
+      app.kubernetes.io/instance: argocd
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: tailscale
+        - podSelector: {}
+      ports:
+        - protocol: TCP
+          port: 8080

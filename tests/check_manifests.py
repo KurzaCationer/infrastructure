@@ -124,10 +124,11 @@ def children(objects, name):
     require(app["syncPolicy"]["automated"].get("enabled", True), f"{name} sync disabled")
     sources = app.get("sources", [app.get("source", {})])
     source, = [item for item in sources if "path" in item]
+    values = source.get("helm", {}).get("valuesObject")
     return render_release({
         "name": name, "namespace": app["destination"]["namespace"],
         "chart": str(Path(source["path"]).resolve()),
-        "values": [yaml.safe_dump(source["helm"]["valuesObject"])],
+        "values": [yaml.safe_dump(values)] if values is not None else [],
     })
 
 
@@ -244,6 +245,49 @@ def check_argocd_self_managed(apps, argo, expected_url):
                     or (o["kind"] == "Job" and o["metadata"]["name"] == "argocd-tailscale-cleanup")
                     for o in argo),
             "Bootstrap extraObjects must remain owned by Terraform helm_release")
+    require(not any(o["kind"] == "NetworkPolicy" and o["metadata"]["name"] == "argocd-server"
+                    for o in argo),
+            "Argo CD chart must not emit its allow-all argocd-server NetworkPolicy")
+
+
+def check_network_policies(policies):
+    showcase = one(policies, "NetworkPolicy", "showcase-portfolio-isolation")
+    require(showcase["metadata"]["namespace"] == "showcase-portfolio"
+            and showcase["spec"]["podSelector"] == {}
+            and set(showcase["spec"]["policyTypes"]) == {"Ingress", "Egress"}
+            and showcase["spec"]["ingress"] == [
+                {"from": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "traefik"}}}]}
+            ], "Unexpected showcase-portfolio NetworkPolicy ingress")
+    egress_blocks = [item["to"][0]["ipBlock"] for item in showcase["spec"]["egress"] if "ipBlock" in item["to"][0]]
+    require(len(egress_blocks) == 1
+            and egress_blocks[0]["cidr"] == "0.0.0.0/0"
+            and {"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16"}
+            <= set(egress_blocks[0]["except"]),
+            "showcase-portfolio egress must block private, tailnet and link-local CIDRs")
+
+    pocket = one(policies, "NetworkPolicy", "pocket-id-ingress")
+    require(pocket["metadata"]["namespace"] == "pocket-id"
+            and pocket["spec"]["podSelector"] == {"matchLabels": {"app": "pocket-id"}}
+            and pocket["spec"]["policyTypes"] == ["Ingress"]
+            and pocket["spec"]["ingress"] == [{
+                "from": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "traefik"}}}],
+                "ports": [{"protocol": "TCP", "port": 1411}],
+            }], "Unexpected pocket-id NetworkPolicy")
+
+    argocd_srv = one(policies, "NetworkPolicy", "argocd-server-ingress")
+    require(argocd_srv["metadata"]["namespace"] == "argocd"
+            and argocd_srv["spec"]["podSelector"] == {"matchLabels": {
+                "app.kubernetes.io/name": "argocd-server",
+                "app.kubernetes.io/instance": "argocd",
+            }}
+            and argocd_srv["spec"]["policyTypes"] == ["Ingress"]
+            and argocd_srv["spec"]["ingress"] == [{
+                "from": [
+                    {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "tailscale"}}},
+                    {"podSelector": {}},
+                ],
+                "ports": [{"protocol": "TCP", "port": 8080}],
+            }], "Unexpected argocd-server NetworkPolicy")
 
 
 def check_bitwarden_operator(apps, bw_chart):
@@ -293,23 +337,30 @@ def main():
             "Argo CD URL override missing")
     require(one(argo, "ConfigMap", "argocd-rbac-cm")["data"]["policy.csv"].strip() == "g, argocd-admins, role:admin",
             "Bootstrap Argo CD RBAC admin group missing")
-    one(argo, "Job", "argocd-tailscale-cleanup")
-    require(not any(o["kind"] in {"ProxyGroup", "Ingress"} for o in argo),
-            "Argo CD bootstrap must not create Tailscale ProxyGroup or Ingress")
+    require(not any(o["kind"] in {"ProxyGroup", "Ingress", "Job"} for o in argo),
+            "Argo CD bootstrap must not create Tailscale ProxyGroup, Ingress or cleanup Job")
+    require(not any(o["kind"] == "NetworkPolicy" and o["metadata"]["name"] == "argocd-server" for o in argo),
+            "Bootstrap Argo CD must not emit the allow-all argocd-server NetworkPolicy")
     root = render_release(releases["argocd_root"])
     apps = children(root, "infrastructure")
+    require(not any(a["kind"] == "Application" and a["metadata"]["name"] == "cloudnative-pg" for a in apps),
+            "CloudNativePG must not be installed before an application needs it")
     for name in ("tailscale-operator", "public-ingress", "pocket-id"):
         require(bool(one(apps, "Application", name)["spec"]["syncPolicy"].get("retry")),
                 f"{name} must configure sync retries for operator CRD startup")
     require(one(apps, "Application", "showcase-portfolio")["spec"]["project"] == "showcase",
             "Portfolio must use its own project")
     one(apps, "AppProject", "showcase")
+    policies = children(apps, "network-policies")
+    check_network_policies(policies)
     pocket = children(apps, "pocket-id")
     require(mappings(pocket, "pocket-id", "pocket-id") == POCKET_KEYS, "Swapped identity keys")
     host = pocket_waf.hostname()
     route = one(pocket, "HTTPRoute", "pocket-id")["spec"]
     pod = one(pocket, "Deployment", "pocket-id")["spec"]["template"]["spec"]
-    url, = [item["value"] for item in pod["containers"][0]["env"] if item["name"] == "APP_URL"]
+    env = {item["name"]: item.get("value") for item in pod["containers"][0]["env"]}
+    url = env["APP_URL"]
+    require(env.get("ALLOW_USER_SIGNUPS") == "disabled", "Pocket ID must enforce invitation-only signups")
     require(route["hostnames"] == [host] and url == f"https://{host}" == outputs["pocket_id"]["value"]["url"],
             "Route, WAF, identity and APP_URL must agree")
     ingress = children(apps, "public-ingress")

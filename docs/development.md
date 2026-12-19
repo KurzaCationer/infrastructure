@@ -1,8 +1,9 @@
-# Local development
+# Validate a change
 
-Use Terraform 1.16.6 or later in the 1.x series, Python 3.12+, PyYAML, Bash, kubectl and Helm. Run from the repository root. Pull requests run all four required checks without cloud credentials. The image and chart checks download public dependencies.
+Run from the repository root with a clean Linux checkout, Bash, Python 3.12+, PyYAML, Terraform and Helm. Terraform supports 1.16.6 through 1.x. Match the [CI pin](../.github/actions/terraform/action.yml) when reproducing a failure. No cloud credentials are needed. Image and chart checks download dependencies.
 
 ```bash
+set -e
 export PYTHONPATH=.github/scripts
 python3 -m unittest discover -s tests
 terraform fmt -check -recursive terraform
@@ -16,70 +17,54 @@ bash terraform/layers/01-cluster/tests/update-tailscale.sh
 python3 tests/check_manifests.py
 ```
 
-On PowerShell use `$env:PYTHONPATH = '.github/scripts'` and replace python3 with your Python executable. Use a Linux checkout with LF line endings for the image bundle. The verification command checks the module's manifest against the independent digest in images/build.sh before checking its files. The check never runs Packer.
+PowerShell users can run the Python suite with `$env:PYTHONPATH = '.github/scripts'` followed by `python -m unittest discover -s tests`. Keep LF endings for the image bundle.
+
+[Validate](../.github/workflows/validate.yml) checks three Terraform roots and the manifests. The image check verifies the module’s bundle against an independent digest without running Packer. Passing checks do not prove live access, upgrades or [disaster recovery](platform.md#how-to-measure-recovery).
 
 ## Dependency updates
 
-Renovate runs on Mondays. Review module updates with their Packer bundle and verify the checksum change against the reviewed release. Check Traefik with Gateway API, Pocket ID with its provider, and all three Tailscale pins. Review kubectl compatibility before changing cleanup images. Patches to ExternalDNS and CloudNativePG retain their automatic merge rule.
+[Renovate](../renovate.json) runs on Mondays and can merge ExternalDNS chart patches automatically. Review coupled changes together.
 
-Commit the three provider lock files. When a provider or module changes, run `terraform init -backend=false -upgrade` in the affected root and review the diff. Use `terraform providers lock -platform=linux_amd64 -platform=windows_amd64` for both CI and Windows. There is no separate Actions job writing commits into Renovate branches.
+- kube-hetzner, its Packer bundle and the [pinned digest](../images/build.sh)
+- Traefik and Gateway API, Pocket ID and its Terraform provider
+- Tailscale on the node, runner and operator, including the [restart probe](access.md#rebuild-verification)
 
-The Tailscale updater verifies release hashes, runs under systemd during a daemon restart and checks a new SSH session. Keep console access ready. Test ARM boot, private connectivity and login after changes. Validate backups before updating stateful components.
+For provider changes, run `terraform init -backend=false -upgrade` and `terraform providers lock -platform=linux_amd64 -platform=windows_amd64` in the affected root. Review and commit the lock file.
 
-## Inputs
+## Local Terraform
 
-Set `BW_ACCESS_TOKEN` and `BW_ORGANIZATION_ID` for Bitwarden.
-For EU/self-hosted instances, also set `BW_API_URL` and `BW_IDENTITY_API_URL`.
-The account needs read access to cluster credentials and read/write access to
-the identity project.
+Use Actions for routine changes. Local writes bypass the workflow lock and saved-plan checks. For exceptional maintenance, [pause deployments](operations.md#pause-and-resume) and coordinate GitOps first. Never use a local apply to bootstrap public enrollment.
+
+### Commands
+
+Set `TF_STATE_BUCKET` and `AWS_REGION`. Authenticate to AWS. In Bash, select one root and initialize its backend. Run this for bootstrap and identity separately before offline backup verification.
+
+```bash
+layer=02-bootstrap  # 01-cluster, 02-bootstrap or 03-identity
+dir="terraform/layers/$layer"
+terraform -chdir="$dir" init -reconfigure -lockfile=readonly \
+  -backend-config="bucket=$TF_STATE_BUCKET" -backend-config="region=$AWS_REGION"
+```
+
+For planning or import, also set `BW_ACCESS_TOKEN` and `BW_ORGANIZATION_ID`. Use private environment variables for the inputs below. Keep plans, credentials and variable files out of Git and logs.
 
 ### Cluster
 
-Set these environment variables.
-
-- `TF_VAR_bitwarden_secret_ids`: the `BWS_SECRET_IDS` JSON from [setup](setup.md).
-- `TF_VAR_tailscale_magicdns_domain`: the tailnet domain.
-- `TF_VAR_tailscale_auth_key`: a fresh key for durable `tag:kurza-cluster` nodes.
-
-Use only UUIDs in `BWS_SECRET_IDS`. Terraform checks the Hetzner token and
-SSH key references. Actions validates the Hetzner and WAF references before Bitwarden lookup. Terraform validates provider references.
-Keep credentials in environment variables. Terraform can print the entire
-offending line of a local `.tfvars.json` file on validation failure.
-
-Revoke the enrollment key after the run, including failures. Use a location in
-`eu-central` and build a snapshot matching the server architecture before apply.
-Changing architecture replaces the node.
+Set `TF_VAR_bitwarden_secret_ids` to the [setup JSON](setup.md), `TF_VAR_tailscale_magicdns_domain` and `TF_VAR_tailscale_auth_key`. Use a fresh key for a durable `tag:kurza-cluster` node. Revoke it after the run, including failures.
 
 ### Bootstrap
 
-Set these environment variables.
-
-- `TF_VAR_state_bucket` and `TF_VAR_aws_region`.
-- `TF_VAR_tailscale_magicdns_domain`.
-- `TF_VAR_bitwarden_organization_id`.
-- `TF_VAR_bitwarden_identity_project_id`.
-- `TF_VAR_bitwarden_operator_access_token`.
-- `TF_VAR_bitwarden_operator_access_token_revision`: increment on token rotation.
-
-Keep the operator token available during both plan and apply, including destroy.
-AWS credentials must also read cluster state.
+Set `TF_VAR_state_bucket`, `TF_VAR_aws_region`, `TF_VAR_tailscale_magicdns_domain`, `TF_VAR_bitwarden_organization_id`, `TF_VAR_bitwarden_identity_project_id`, `TF_VAR_bitwarden_operator_access_token` and its `TF_VAR_bitwarden_operator_access_token_revision`. Supply the ephemeral token at plan and apply, including destroy. Cluster state must be readable.
 
 ### Identity
 
-Set `TF_VAR_state_bucket` and `TF_VAR_aws_region`.
-AWS credentials must read both cluster and bootstrap state.
+Set `TF_VAR_state_bucket` and `TF_VAR_aws_region`. Both earlier states, the cluster API and Pocket ID must be reachable for normal reconciliation.
 
-## Commands
+### Review a private plan
 
-Local changes bypass the Actions lock and saved-plan guard. Use the [maintenance pause](operations.md#pause-and-resume) and review any planned replacement before proceeding. Use Deploy for initial provisioning so that the enrollment restriction is applied before Argo CD starts.
-
-Replace `LAYER` with `01-cluster`, `02-bootstrap` or `03-identity`:
-
-```sh
-terraform -chdir=terraform/layers/LAYER init -reconfigure -backend-config="bucket=YOUR_BUCKET" -backend-config="region=YOUR_REGION"
-terraform -chdir=terraform/layers/LAYER plan -out=deployment.tfplan
-terraform -chdir=terraform/layers/LAYER apply deployment.tfplan
+```bash
+terraform -chdir="$dir" plan -out=deployment.tfplan
+terraform -chdir="$dir" show deployment.tfplan
 ```
 
-Commit provider lock files. Keep state, plans, credentials and local variable
-files out of Git.
+Stop on unexpected replacements or missing state. For an approved repair, apply only the reviewed file with `terraform -chdir="$dir" apply deployment.tfplan`. Remove the private plan afterwards. Verify service health before resuming.

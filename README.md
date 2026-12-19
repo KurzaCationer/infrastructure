@@ -1,19 +1,26 @@
 # Infrastructure
 
-One Hetzner CAX21 in Nuremberg runs k3s on Leap Micro. Terraform provisions the node, platform and identity. Argo CD reconciles workloads. Maintenance on the single node can interrupt all services.
+This repository runs a personal Kubernetes platform for the owner and trusted collaborators. One Hetzner server hosts k3s, shared sign-in through Pocket ID and applications deployed with Argo CD. Maintenance or node loss can interrupt all services.
 
-**This is a fresh-install replacement.** The configuration intentionally shares production names, state keys and domains with the original installation. Complete [cutover](docs/operations.md#cutover) before publishing this tree to main. An existing Argo CD installation can follow changes even when Terraform is disabled.
+> [!WARNING]
+> **Before merging the rework into `main`**, review the [cutover procedure](docs/operations.md#cutover). The previous installation watches `main` independently of Terraform. Both versions use the same state keys, production domains and tailnet service. Publishing this tree can affect the old cluster before anyone runs Deploy.
 
-| GitHub workflow | When to run it |
+## Start with the task
+
+| I need to… | Read |
 | --- | --- |
-| [Validate](.github/workflows/validate.yml) | Every pull request or on demand. Runs without infrastructure credentials. |
-| [Deploy](.github/workflows/deploy.yml) | Dispatch manually for first installation. Optionally build an ARM image. Subsequent infrastructure changes on main deploy while enabled. |
-| [Pocket ID enrollment](.github/workflows/pocket-id-enrollment.yml) | Release a claimed installation, restrict access or pause deployments for maintenance. Backup and restore manage the pause automatically. |
-| [Destroy](.github/workflows/destroy.yml) | Confirm data recovery or retirement, then tear down in reverse order. Leaves automatic deployment disabled. |
+| Understand what the platform promises | [Goals and responsibilities](docs/platform.md) · [Glossary](GLOSSARY.md) |
+| Find what owns a resource or triggers a change | [Architecture](docs/architecture.md) |
+| Prepare accounts and install the platform | [Setup](docs/setup.md) · [First administrator](docs/pocket-id.md#administrator-enrollment) |
+| Connect to the cluster or check its health | [Operator access](docs/access.md) |
+| Maintain the installation or retire it | [Operations](docs/operations.md) · [Credentials](docs/security.md) |
+| Back up or restore sign-in | [Pocket ID recovery](docs/pocket-id.md#recovery-and-upgrades) · [Matching encryption key](docs/pocket-id-encryption-key.md) |
+| Test a change before publishing it | [Development and validation](docs/development.md) |
 
-## Read next
+## What changes production
 
-- [Account setup](docs/setup.md) and [operating procedures](docs/operations.md)
-- [Cluster and Argo CD access](docs/access.md) and [Pocket ID recovery](docs/pocket-id.md)
-- [Architecture](docs/architecture.md), [credential handling](docs/security.md) and [local checks](docs/development.md)
-- [Original repository review](docs/baseline.md)
+Use GitHub Actions for routine infrastructure changes. [Validate](.github/workflows/validate.yml) checks pull requests without infrastructure credentials. The first [Deploy](.github/workflows/deploy.yml) is manual. Once enabled, selected infrastructure changes on `main` trigger it automatically.
+
+Argo CD independently follows `main` for platform configuration and the portfolio’s `deploy/production` branch for application releases. Pausing Deploy does not freeze GitOps.
+
+[Pocket ID enrollment](.github/workflows/pocket-id-enrollment.yml) controls public sign-in access and maintenance pauses. [Destroy](.github/workflows/destroy.yml) can remove both the sign-in database and its encryption key. Verify [recovery material](docs/pocket-id.md#verify-recovery-before-maintenance) before teardown if any data must survive.

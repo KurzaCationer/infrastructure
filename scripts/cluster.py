@@ -76,7 +76,7 @@ def check(path):
     kube("-n", "traefik", "rollout", "status", "daemonset/traefik", timeout)
     kube("wait", "gatewayclass/traefik", "--for=condition=Accepted", timeout)
     for namespace in ("sm-operator-system", "tailscale", "argocd", "cert-manager",
-                      "external-dns", "external-dns-melanie", "cnpg-system", "pocket-id"):
+                      "external-dns", "external-dns-melanie", "pocket-id"):
         kube("-n", namespace, "wait", "deployment", "--all", "--for=condition=Available", timeout)
     kube("-n", "argocd", "rollout", "status", "statefulset/argocd-application-controller", timeout)
     kube("-n", "argocd", "get", "applications")

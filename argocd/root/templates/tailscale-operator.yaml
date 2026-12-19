@@ -5,7 +5,7 @@ metadata:
   namespace: argocd
   # Intentionally omit resources-finalizer.argocd.argoproj.io so deleting the
   # root Application during destroy keeps the Tailscale operator, Ingress, and
-  # ProxyGroup intact until argocd-tailscale-cleanup deletes them in order.
+  # ProxyGroup intact until cleanup_bootstrap.py deletes them in order.
 spec:
   project: default
   destination:

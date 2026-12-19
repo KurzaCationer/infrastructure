@@ -75,6 +75,9 @@ jobs:
           BW_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
         run: python3 .github/scripts/terraform_apply.py destroy identity
       - uses: ./.github/actions/aws
+      - name: Clean up GitOps root and Tailscale ingress resources
+        timeout-minutes: 15
+        run: python3 .github/scripts/cleanup_bootstrap.py
       - name: Destroy bootstrap
         timeout-minutes: 50
         env:

@@ -15,8 +15,9 @@ class AccessTests(unittest.TestCase):
         with patch.object(subprocess, "run") as run:
             cluster.check(Path("test"))
         commands = [call.args[0] for call in run.call_args_list]
-        for namespace in ("external-dns", "external-dns-melanie", "cnpg-system", "traefik"):
+        for namespace in ("external-dns", "external-dns-melanie", "pocket-id", "traefik"):
             self.assertTrue(any(namespace in command for command in commands))
+        self.assertFalse(any("cnpg-system" in command for command in commands))
         self.assertTrue(all(call.kwargs["check"] for call in run.call_args_list))
 
     def test_refresh_failure_preserves_config(self):

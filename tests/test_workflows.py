@@ -60,10 +60,16 @@ class WorkflowTests(unittest.TestCase):
     def test_destroy_order_and_preflight(self):
         commands = "\n".join(step.get("run", "") for step in workflow("destroy")["jobs"]["destroy"]["steps"])
         self.assertIn("for layer in identity bootstrap cluster", commands)
-        self.assertEqual(re.findall(r"(?:preflight|begin-destroy|destroy (?:bootstrap|identity|cluster)|finish-destroy)",
+        self.assertEqual(re.findall(r"(?:preflight|begin-destroy|destroy (?:bootstrap|identity|cluster)|cleanup_bootstrap|finish-destroy)",
                                     commands),
-                         ["preflight", "begin-destroy", "destroy identity", "destroy bootstrap",
-                          "destroy cluster", "finish-destroy"])
+                         ["preflight", "begin-destroy", "destroy identity", "cleanup_bootstrap",
+                          "destroy bootstrap", "destroy cluster", "finish-destroy"])
+
+    def test_enrollment_warns_when_identity_fails_after_release(self):
+        steps = workflow("pocket-id-enrollment")["jobs"]["enrollment"]["steps"]
+        warning_steps = [s for s in steps if "failure()" in s.get("if", "") and "steps.verify.outputs.approved" in s.get("if", "")]
+        self.assertEqual(len(warning_steps), 1)
+        self.assertIn("publicly reachable", warning_steps[0]["run"])
 
     def test_all_remote_actions_are_pinned(self):
         for file in GITHUB.rglob("*.yml"):

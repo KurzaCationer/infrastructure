@@ -77,3 +77,9 @@ jobs:
         env:
           BW_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
         run: python3 .github/scripts/terraform_apply.py apply identity
+      - name: Warn when identity reconciliation failed after public release
+        if: failure() && steps.verify.outputs.approved == 'true'
+        run: |
+          echo "::warning::Pocket ID remains publicly reachable while 03-identity still requires reconciliation."
+          echo "### Identity reconciliation incomplete" >> "$GITHUB_STEP_SUMMARY"
+          echo "Pocket ID public access was verified as open, but applying \`03-identity\` failed. Check the failure privately and reconcile SSO before treating the installation as complete." >> "$GITHUB_STEP_SUMMARY"

@@ -1,8 +1,25 @@
 # Shared Argo CD configuration used by both Terraform initial bootstrap and
 # GitOps self-management (argocd/root/templates/argocd.yaml).
 # Do NOT declare configs.cm["oidc.config"] here (owned by terraform-identity via SSA).
-# Do NOT declare extraObjects here (bootstrap owns the pre-delete cleanup Job; tailscale-operator owns the Tailscale Ingress and ProxyGroup).
+# Do NOT declare extraObjects here (tailscale-operator owns the Tailscale Ingress and ProxyGroup).
 fullnameOverride: argocd
+
+global:
+  # Disable chart-wide NetworkPolicies because argocd-server's template emits
+  # an allow-all ingress rule ({}). Re-enable internal component policies below;
+  # argocd/charts/network-policies owns argocd-server's restricted ingress.
+  networkPolicy:
+    create: false
+
+controller:
+  networkPolicy:
+    create: true
+repoServer:
+  networkPolicy:
+    create: true
+redis:
+  networkPolicy:
+    create: true
 
 # One replica per component for the single-node cluster.
 redis-ha:

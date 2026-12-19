@@ -1,187 +1,84 @@
 # Pocket ID
 
-Pocket ID is served at `https://auth.kurza.nl`. Cloudflare must use **Full
-(strict)**; disable Rocket Loader and interactive challenges on OIDC endpoints.
+Use a private terminal at the deployed revision. Set [KUBECONFIG](access.md#kubeconfig-and-health) to one verified file. Sign in to `gh` with permission to dispatch and watch workflows on `main`. Keep local Argo CD admin access.
+
+**Check the target.** `--repository` selects GitHub workflows and variables. It does not select the cluster. Pass `--kubeconfig PATH` explicitly if working with another installation. Check the API server, repository, state bucket and volume UID together.
 
 ## Administrator enrollment
 
-The first visitor can claim the administrator account. Configure the
-[Actions settings](setup.md) before deploying. Use a dedicated, stable egress
-IP for each protocol you use. Everyone sharing an allowed IP can reach setup.
-Keep local Argo CD admin access.
+The first visitor can claim the administrator account. Use a dedicated operator IP. Everyone sharing it can reach setup. [Deploy](../.github/workflows/deploy.yml) restricts the [login hostname](../argocd/charts/pocket-id/pocket-host.txt) before bootstrap and checks that the runner gets HTTP 403 on setup and discovery.
 
-On a fresh install **Deploy** creates or re-enables the first Cloudflare
-custom block rule (`kurza_pocket_id_enrollment`) before bootstrap. It covers
-the entire hostname except for addresses in `POCKET_OPERATOR_IP`. Enter one
-public address per line in the same secret. Include both your IPv4 and IPv6
-addresses if your browser can use either. Blank lines and duplicates are
-ignored. A CIDR range or invalid line stops the update. Identity provisioning waits
-for approval. Keep DNS proxied, the origin restricted to Cloudflare and the
-rule first. Remove any conflicting allow or bypass policies.
+1. Confirm the claim is bound, the rollout is healthy and access is restricted. Keep the Cloudflare rule first and check for bypass rules.
+2. **Choose one path.** For a new database, open [setup](https://auth.kurza.nl/setup) from an allowed address and create the administrator. To preserve existing users, [restore first](#restore-to-a-cluster) and verify their sign-in. Do not initialize a second identity or release an empty database.
+3. Confirm control of the administrator account. Run the release command below and type `release` for the verified claim. The workflow opens public access **before** it provisions SSO.
 
-1. Deploy checks the bound PVC, rollout and application health. The GitHub runner must receive HTTP 403 for
-   `/setup` and `/.well-known/openid-configuration` while access is restricted.
-2. On a new installation, open `https://auth.kurza.nl/setup` from an allowed
-   address. Create the administrator account and choose your sign-in method.
-   A recovery passkey on a separate device is optional.
-3. When you want to open public access, run the following command and confirm
-   in the terminal. The script reads the claim UID and runs the enrollment
-   workflow. The workflow checks the claim and deployment, disables the rule,
-   records approval and runs discovery and identity provisioning.
-
-```sh
+```bash
 python3 scripts/restore-pocket-id.py --release-only
 ```
 
-For an existing public installation without a managed rule or approval,
-use `--adopt-only` instead. Never adopt an empty or restored database.
-Use `--restrict-only` to block public access and clear approval, including
-after changing `POCKET_OPERATOR_IP`. These commands leave volume data alone.
-A normal restore handles restriction and release in the same terminal.
+Add the operator to `argocd-admins`. Verify Argo CD SSO, denial for a nonmember and local admin login. No localhost callback is configured for CLI SSO.
 
-Add your account to **argocd-admins** in Pocket ID, then choose **Log in via
-Pocket ID** at `https://argocd.<your-tailnet>.ts.net`.
-Other users have no default Argo CD permissions. CLI SSO has no localhost
-callback configured; retain local Argo CD admin access.
-
-Rehearse on an isolated disposable installation with an empty claim and a
-dedicated test hostname configured consistently for TLS, routing, Pocket ID,
-discovery and the WAF script. Use a separate test zone, rule reference and
-credentials. The checked-in workflow targets production.
-Interrupt setup before release, restart the pod and repeat
-the unrelated-client checks. Confirm identity provisioning defers, then finish
-enrollment and verify discovery, login, admin SSO and denial of Argo CD
-permissions to a non-member. Never reset a production database for this test.
-
-## Troubleshooting
-
-With the [cluster kubeconfig](access.md):
-
-```sh
-kubectl -n argocd get application pocket-id
-kubectl -n pocket-id get bitwardensecret,pvc,pods,httproute
-kubectl -n pocket-id rollout status deployment/pocket-id --timeout=300s
-curl --fail https://auth.kurza.nl/.well-known/openid-configuration
-```
-
-For deployment timeouts, check Bitwarden project permissions, PVC binding,
-certificates, Gateway/HTTPRoute status and Cloudflare DNS before rerunning.
-
-Check the root Application and the pocket-id Application Helm values if a Bitwarden UUID is missing. Keep the existing keys.
+Use `--restrict-only` to close access and clear approval, including after operator IP changes. Reserve `--adopt-only` for a verified, already public installation lacking a managed rule and approval. Never adopt an empty or restored database.
 
 ## Recovery and upgrades
 
-Scheduled Pocket ID backups are not configured yet. Before maintenance,
-upgrades or teardown, take a verified encrypted backup off cluster with
-[backup-pocket-id.py](../scripts/backup-pocket-id.py):
+### Back up
 
-```sh
+Install `age`. Allow for a brief sign-in outage. Run from the repository root.
+
+```bash
 python3 scripts/backup-pocket-id.py
 ```
 
-Requires Python 3.12 or later, `kubectl`, `age`, an authenticated `gh` with workflow access and tailnet access (kubeconfig is fetched
-automatically if missing). The script pauses both Argo CD self-heal layers
-(`infrastructure` and `pocket-id`), scales Pocket ID to `0`, captures the full
-`/app/data` directory from a read-only `1000:1000` helper pod, resumes Pocket
-ID even if copying fails, bundles the [matching encryption key](pocket-id-encryption-key.md)
-and Argo CD OIDC secret with integrity metadata, encrypts to
-`~/pocket-id-backups/` (refusing paths inside Git), and round-trip verifies
-decryption, SHA-256 checksums and SQLite `PRAGMA integrity_check`.
+Keep the printed maintenance run ID. The script [pauses deployments](operations.md#pause-and-resume), suspends auto-sync for `infrastructure` and `pocket-id` and stops Pocket ID during capture. It encrypts the data, [matching key](pocket-id-encryption-key.md) and available Argo CD client secret under `~/pocket-id-backups/`. Store the passphrase separately. Keep the archive outside Git and the hosting project.
 
-### Deployment pause
-
-Backup and restore dispatch a [maintenance pause](operations.md#pause-and-resume) for the selected PVC before modifying workloads. Use `--repository OWNER/REPO` for a different installation. Keep the pause run ID printed in the terminal. Successful completion resumes deployments and reconciles any pending pushes. A failed or interrupted operation leaves the pause in place. Check Actions before retrying, including when a network problem interrupted the terminal.
-
-After a failed backup, check that Pocket ID and both sync policies recovered before resuming via **Deploy** with the pause ID. For an interrupted restore, verify the key and volume first. If only identity work remains, use the existing pause as described below. An enrollment workflow may have opened access before a later SSO failure. Check the actual WAF and approval before retrying. Use `restrict` with the matching claim and pause ID if needed.
+Confirm Pocket ID and both sync policies recovered. Check that the resume workflow succeeded. Backups are manual.
 
 ### Verify recovery before maintenance
 
-Save the passphrase separately. Keep the archive, verification receipt and
-credentials outside Git. Set `archive` to the encrypted file printed above.
-With initialized bootstrap and identity Terraform backends and read access
-to both states, run the isolated check.
+Before teardown, initialize the [bootstrap and identity backends](development.md#commands) for the **source** installation. Set `archive` to the encrypted file path. Use read access to both states.
 
-```sh
+```bash
 python3 scripts/restore-pocket-id.py --verify-only "$archive"
 ```
 
-This decrypts and extracts into temporary storage, verifies SQLite integrity
-and file counts, and compares the encryption key, Bitwarden reference,
-administrator group and OIDC secret with the two states in memory. It saves
-a timestamped checksum receipt beside the archive after cleanup. It does
-not contact Kubernetes or dispatch workflows. Check normal Pocket ID and
-Argo CD sign-in after the backup.
+Expect a private `.verified.json` receipt beside the archive. This checks decryption, SQLite, file counts and identity records against state without touching Kubernetes. It cannot prove a live restore.
+
+**Stop if verification fails.** Backup’s success banner alone is insufficient. Default restore rejects zero users and a leftover `.pocket-id-restore` directory even when the backup integrity check passes. Preserve the source while investigating.
 
 ### Restore to a cluster
 
-Use [restore-pocket-id.py](../scripts/restore-pocket-id.py) with `kubectl`,
-`age`, an authenticated `gh` with workflow access, Terraform and AWS
-credentials. The matching enrollment workflow must be on `main`. A rebuilt
-cluster with a different key also needs `bws` and Bitwarden write access.
-The PVC needs space for the compressed archive and extracted copy alongside
-the current files.
+Use a healthy, restricted target with a bound claim, Terraform, AWS access and space for the staged data alongside the current files. A different key also requires `bws` and Bitwarden write access. Preserve the current data before overwriting it.
 
-```sh
-python3 scripts/restore-pocket-id.py "$archive"
+```bash
+python3 scripts/restore-pocket-id.py "$archive" --keep-restricted
 ```
 
-Review the target and type `restore` in the terminal. The script runs
-`restrict` and waits for Cloudflare rule verification and HTTP 403 checks
-from the GitHub runner. It pauses Argo CD and Pocket ID, stages and checks
-the archive, then replaces the files. A failed move triggers rollback.
-If the script cannot confirm the volume and key are consistent, it leaves
-Pocket ID stopped and auto-sync paused. Preserve `.pocket-id-restore` and
-inspect the claim and key before attempting recovery.
-
-A key mismatch updates the Bitwarden record and waits for operator resync.
-On a rebuild with missing identity state, the script can import
-`argocd-admins` and delete a stale Argo CD client for Terraform to recreate.
-Keep the original identity state and client secret whenever possible.
-
-After health and identity checks, answer **yes** to reopen public access
-or press Enter to stay restricted. You decide which sign-in checks to run.
-Use `--release` or `--keep-restricted` to choose in advance. The `--yes` flag
-only skips the overwrite prompt. Use `--release-only` to release later
-without repeating the restore.
+1. Inspect the target, image, claim UID and key status. Type `restore` only for the intended volume. The script restricts public access before replacing files.
+2. If identity state is missing, the script can import the restored admin group. Typing `replace` removes the untracked Argo CD client and interrupts SSO until release recreates it.
+3. **Check identity before release.** When Terraform already tracks both group and client, [restore](../scripts/restore-pocket-id.py) skips matching them to the archive. Verify the group and client credentials privately against the intended state. A changed Bitwarden key may also leave bootstrap state stale. Stop on any mismatch.
+4. Verify the previous administrator can sign in from an allowed address. Follow [release and SSO checks](#administrator-enrollment). Take a new backup and verify it against the recovered states.
 
 ### Resume interrupted identity recovery
 
-If the volume restore succeeded but identity reconciliation stopped, keep
-Pocket ID restricted. Confirm the target cluster and restored database before
-running this command. It uses the running database and does not check the
-group ID against an archive or restore the volume or encryption key again.
+Check Actions and the [deployment marker](operations.md#deployment-switch). If the key and volume may disagree, keep Pocket ID stopped and auto-sync paused. Preserve `.pocket-id-restore`. Do not resume deployments yet.
 
-```sh
-python3 scripts/restore-pocket-id.py --resume-identity --maintenance-run PAUSE_RUN_ID
+If the volume and key are consistent, the restored database is running and only identity reconciliation failed, use the existing pause ID.
+
+```bash
+python3 scripts/restore-pocket-id.py --resume-identity --maintenance-run PAUSE_RUN_ID --keep-restricted
 ```
 
-Omit `--maintenance-run` only if no session is active. Check the kubeconfig and claim UID, then type `resume`. The script refuses
-an already approved claim, reapplies the restriction and checks Pocket ID
-health. It imports the missing administrator group through a private port
-forward before offering to remove an untracked Argo CD client.
+Confirm the target and type `resume`. This skips volume restore and archive comparison. Omit `--maintenance-run` only if no pause is active. If the claim is already approved, inspect public access and SSO instead. A failed release may have opened access.
 
-Keep local Argo CD admin access. Typing `replace` removes the client and
-interrupts SSO until release provisions a new secret. The script rechecks
-Terraform state and the client after confirmation. Avoid concurrent identity
-changes during recovery. Use `--keep-restricted` to defer release.
+## Troubleshooting
 
-### Upgrade precautions
+```bash
+kubectl -n argocd get application pocket-id
+kubectl -n pocket-id get bitwardensecret,pvc,pods,httproute
+kubectl -n pocket-id rollout status deployment/pocket-id --timeout=300s
+```
 
-Deleting the namespace or PVC can delete live data. Retired resources require
-manual removal.
+Check Bitwarden sync, certificate readiness, route attachment and DNS. Expect HTTP 200 on [discovery](https://auth.kurza.nl/.well-known/openid-configuration) after release and 403 from outside the allowlist while restricted.
 
-Before syncing v3, take a consistent offline backup of the v2 data volume
-and confirm the matching encryption key is recoverable. The SQLite upgrade
-needs GitHub release access and an executable, writable `/app/cache`.
-To roll back, restore the v2 backup before starting the old image.
-Wait for v3 to serve requests before running the identity layer with
-`irashack/pocketid` 4.x, which uses the new `/api/admin` endpoints.
-
-Retain the identity state and Bitwarden client-secret record. Pocket ID cannot
-return an existing OIDC client secret.
-
-Keep a working local Argo CD admin session during upgrades and recovery.
-
-## Hostname changes
-
-Choose the relying party hostname before registering passkeys. The [hostname file](../argocd/charts/pocket-id/pocket-host.txt) supplies the route, application URL, WAF rule, probes and identity endpoint. Keep it covered by the Gateway listener, DNS filters and certificate. A hostname change requires a migration plan for passkeys and the old WAF rule.
+Before upgrades, verify a backup and retain the original state and client secret. A v3 SQLite migration needs GitHub release access and executable, writable `/app/cache`. Restore v2 data before rolling back to v2. Plan hostname changes separately because passkeys depend on the relying party domain.

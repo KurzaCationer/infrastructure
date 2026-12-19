@@ -1,125 +1,81 @@
-# Access
+# Operator access
 
-Health checks require kubectl and a tailnet connection. Kubeconfig retrieval also
-requires Terraform, AWS authentication and a checkout at the deployed commit.
-Set `TF_STATE_BUCKET` and `AWS_REGION`, or authenticate `gh` to read them from
-the repository variables.
-
-AWS access must allow listing the state bucket, reading cluster state and
-decrypting it when a customer-managed KMS key is used. `AWS_PROFILE` is supported.
+Use a trusted checkout at the deployed revision, an approved tailnet device, Python 3.12+, Terraform and kubectl. Fetching credentials requires AWS access to list and read cluster state, plus KMS decryption if applicable. Set `TF_STATE_BUCKET` and `AWS_REGION` or sign in to `gh` to read repository variables. `AWS_PROFILE` is supported.
 
 ## Kubeconfig and health
 
-Run `python scripts/cluster.py fetch` from the repository root on Windows or Linux with Python 3.12 or later. This refreshes the local copy of the kubeconfig from the cluster state. It validates the endpoint and replaces the file only after successfully reading the output. It does not renew the client certificate on the node.
+Run from the repository root. Fetch first so the local file matches the current installation.
+
+**PowerShell**
 
 ```powershell
 $env:KUBECONFIG = "$env:USERPROFILE\.kube\kurza-infrastructure.yaml"
-python scripts/cluster.py check
+python scripts/cluster.py fetch --file "$env:KUBECONFIG"
+kubectl config current-context
+kubectl cluster-info
 ```
 
-```sh
+**Bash**
+
+```bash
 export KUBECONFIG="$HOME/.kube/kurza-infrastructure.yaml"
-python3 scripts/cluster.py check
+python3 scripts/cluster.py fetch --file "$KUBECONFIG"
+kubectl config current-context
+kubectl cluster-info
 ```
 
-Use `--file PATH` for another destination on both commands. Health checks fetch the file only when missing or empty. They check node readiness, Traefik, both DNS controllers, platform deployments, Argo CD applications, certificates and the public Gateway. Run them after enrollment. Inspect the active configuration before using any recovery tool.
+Confirm the expected MagicDNS host on port 6443. **Stop if the target differs.** [Fetch](../scripts/cluster.py) copies the admin certificate from state. Repeating it cannot renew an expired certificate. Keep [console access](#hetzner-console-recovery) available.
+
+After enrollment, run the health check for your shell.
+
+```bash
+python3 scripts/cluster.py check --file "$KUBECONFIG"
+```
+
+```powershell
+python scripts/cluster.py check --file "$env:KUBECONFIG"
+```
+
+Expect ready nodes, available deployments including both DNS controllers, healthy and synced Applications, ready certificates and a programmed Gateway. The script lists routes. Verify their hostnames and public responses [separately](operations.md#application-ingress).
 
 ## Tailscale SSH
 
-Use an approved operator's untagged device on the tailnet. Get the full
-MagicDNS name from the kubeconfig server URL (omit the scheme and port) or
-from the initialized cluster backend. Confirm it matches the current server
-in Hetzner and Tailscale, especially after replacement.
+Use an untagged operator device. Match the node’s full MagicDNS name against Hetzner and Tailscale. With the cluster backend initialized, run in Bash.
 
-```sh
+```bash
 host=$(terraform -chdir=terraform/layers/01-cluster output -raw control_plane_hostname)
 tailscale ssh "root@$host"
 ```
 
-Complete Tailscale reauthentication if prompted. A recent check may still be
-valid. The [access policy](setup.md#cluster-access-policy) authorizes the
-login. Leave the deployment private key in Bitwarden. For local Terraform,
-complete the operator check first and keep console access available.
+Complete the [operator check](setup.md#cluster-access-policy) if prompted. Leave the provisioning key in Bitwarden.
 
 ### Rebuild verification
 
-Use the next planned rebuild and maintenance window. Record the date, commit,
-policy revision, Actions run and pass/fail results in
-[#47](https://github.com/KurzaCationer/infrastructure/issues/47).
-Keep raw state, journals, identity details and sign-in links private.
+1. Confirm the attached firewall has no public TCP 22 or 6443 rule on either IP family. Check the node carries `tag:kurza-cluster` and the runner only `tag:ci`.
+2. Correlate `journalctl -b -u tailscaled --utc` with the runner’s initial provisioning and [daemon update](../terraform/layers/01-cluster/tailscale.tf). An apply success alone cannot establish which SSH server handled the session.
+3. With OpenSSH installed, run the probe below from the operator device. Save the invocation ID in `previous_id`. Run the second command only after a real daemon restart on the same node.
 
-1. Check the [full policy and firewall](setup.md#cluster-access-policy) and
-   [console access](#hetzner-console-recovery). Confirm the new node has
-   `tag:kurza-cluster` and the ephemeral runner has only `tag:ci`.
-2. During the first **Deploy**, use the console to correlate
-   `journalctl -b -u tailscaled --utc` with the runner's identity and apply
-   interval. Check for root SSH sessions from that runner without a human
-   check, starting with kube-hetzner's `terraform_data.initial_readiness`.
-   The workflow suppresses provider output. A successful apply alone cannot
-   identify the SSH server. If evidence is missing, record that as unverified.
-3. After the fresh cluster apply, run `terraform -chdir=terraform/layers/01-cluster state list`.
-   Check for `initial_readiness`, and `terraform_data.tailscale_version` on the new node. Verify
-   `tailscale version --daemon` matches the pin in
-   [main.tf](../terraform/layers/01-cluster/main.tf).
-4. Verify the operator login above and run the probe below. Repeat it with
-   the original invocation ID on the **same node** after an actual
-   [daemon update](development.md#dependency-updates). Check the journal for
-   the restart and the runner's new session from the second `remote-exec` in
-   [tailscale.tf](../terraform/layers/01-cluster/tailscale.tf). An already healthy
-   install skips the restart. Leave this check pending in that case.
-5. Test a known unauthorized identity in both network and SSH policy tests.
-   From a tailnet device approved for this test but outside the allowed
-   sources, confirm that root login fails while the operator still succeeds.
-   Check the policy decision
-   for that source. DNS failure, an offline peer or a timeout alone cannot
-   establish denial. Stop and review all matching rules if access succeeds.
-
-Run with Python 3, Tailscale and OpenSSH from the repository root. Use the
-hostname above. Add `--ci` only on a runner tagged solely `tag:ci` with
-direct tailnet connectivity. The probe opens a fresh session to the matched
-peer's tailnet IP, pins its advertised Ed25519 host key and disables client
-key and password authentication. It reads the UID and systemd invocation ID
-without restarting anything.
-
-```sh
+```bash
 python3 scripts/check-tailscale-ssh.py "$host"
-# After maintenance, set previous_id to the ID printed before the restart.
 python3 scripts/check-tailscale-ssh.py "$host" --after-restart "$previous_id"
 ```
 
+The [probe](../scripts/check-tailscale-ssh.py) checks the advertised host key, a fresh root login without client keys and the daemon invocation. Use `--ci` only on a runner tagged solely `tag:ci`. Confirm a known unauthorized identity is denied by policy. A timeout alone proves nothing. Record sanitized results and outstanding checks in [#47](https://github.com/KurzaCationer/infrastructure/issues/47).
+
 ### Hetzner console recovery
 
-Keep independent Hetzner project access and second-factor recovery available
-even if Pocket ID, Kubernetes and Tailscale are down. Before maintenance,
-select the server by ID in [Hetzner Console](https://console.hetzner.cloud/),
-open its [VNC console](https://docs.hetzner.com/cloud/servers/getting-started/vnc-console/)
-and verify a local root login. A deployment SSH key cannot log in at this
-prompt. If necessary use **Rescue → Reset root password** and protect the
-new password. This requires a working guest agent. If unavailable, plan
-downtime for [Rescue system recovery](https://docs.hetzner.com/cloud/servers/how-to-rescue/reset-password/)
-through the console. Keep public SSH and API ingress closed throughout.
+Keep Hetzner account and second-factor recovery independent of Pocket ID. Before maintenance, match the server ID and test local root login through the [Hetzner console](https://docs.hetzner.com/cloud/servers/getting-started/vnc-console/). An SSH key cannot authenticate at that prompt.
 
-Check `systemctl status tailscaled`, `journalctl -b -u tailscaled` and
-`tailscale status`. Compare enrollment, node tags and policy to the last
-working revision. Correct the failing component, verify a new operator
-session and check cluster health before leaving the console. Retire any
-temporary password according to the recovery plan.
+If needed, request a root password reset through Rescue. If unavailable, plan a maintenance window for rescue boot. Check `systemctl status tailscaled`, the journal and `tailscale status`. Confirm a new SSH session before closing the console. Retire temporary credentials and keep public management ports closed.
 
 ## Argo CD
 
-Open `https://argocd.<your-tailnet>.ts.net` through Tailscale.
-For SSO, complete [Pocket ID enrollment](pocket-id.md#administrator-enrollment).
+Open `https://argocd.<your-tailnet>.ts.net`. For first access, use the [Argo CD CLI](https://argo-cd.readthedocs.io/en/stable/getting_started/) in a private terminal. Replace the hostname and store the new password securely.
 
-For initial local admin access, retrieve the password in a local terminal:
-
-```sh
+```bash
 argocd admin initial-password -n argocd
-argocd login argocd.<your-tailnet>.ts.net --grpc-web
+argocd login argocd.example-tailnet.ts.net --grpc-web
 argocd account update-password --grpc-web
-kubectl -n argocd delete secret argocd-initial-admin-secret
 ```
 
-The CLI requires `--grpc-web`. Retain local admin access for recovery.
-
-If the ingress has no address, check Tailscale operator logs, Service host
-approval, MagicDNS, HTTPS certificates and tailnet grants.
+Verify a fresh local admin login before deleting the initial secret with `kubectl -n argocd delete secret argocd-initial-admin-secret`. Retain independent access after [enabling SSO](pocket-id.md#administrator-enrollment). If the hostname is unavailable, check Tailscale operator logs, service approval and HTTPS certificates.

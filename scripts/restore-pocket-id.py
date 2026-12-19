@@ -527,6 +527,7 @@ def reconcile_identity_for_fresh_rebuild(
             "init",
             "-reconfigure",
             "-input=false",
+            "-lockfile=readonly",
             f"-backend-config=bucket={state_bucket}",
             f"-backend-config=region={aws_region}",
         ],

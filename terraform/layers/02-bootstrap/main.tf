@@ -1,7 +1,7 @@
-# Terraform performs the initial Argo CD bootstrap install and owns the
-# pre-delete cleanup Job via extraObjects. Argo CD manages its own chart
-# upgrades and core configuration via GitOps afterward, sharing the same
-# argocd/values/argocd.yaml file.
+# Terraform performs the initial Argo CD bootstrap install. Argo CD manages
+# its own chart upgrades and core configuration via GitOps afterward, sharing
+# the same argocd/values/argocd.yaml file. Ordered teardown cleanup runs in
+# .github/scripts/cleanup_bootstrap.py before bootstrap is destroyed.
 resource "helm_release" "argocd" {
   name             = "argocd"
   namespace        = "argocd"
@@ -12,17 +12,8 @@ resource "helm_release" "argocd" {
   atomic           = true
   timeout          = 900
 
-  # The pre-delete hook waits for root Application cleanup and then deletes the
-  # Tailscale Ingress and ProxyGroup in order while the Tailscale operator and
-  # its namespace are still intact.
   values = [
     file("${path.module}/../../../argocd/values/argocd.yaml"),
-    templatefile("${path.module}/values/argocd-cleanup.yaml.tftpl", {
-      release_name          = "argocd"
-      namespace             = "argocd"
-      root_application_name = local.root_application_name
-      proxy_group_name      = "argocd-ingress"
-    }),
     yamlencode({
       configs = {
         cm = {
@@ -32,8 +23,8 @@ resource "helm_release" "argocd" {
     }),
   ]
 
-  # Keep namespaces and Bitwarden auth Secrets alive during teardown until the
-  # pre-delete cleanup Job finishes removing Tailscale resources.
+  # Keep namespaces and Bitwarden auth Secrets alive during teardown until
+  # cleanup_bootstrap.py finishes removing GitOps and Tailscale resources.
   depends_on = [
     kubernetes_namespace_v1.platform,
     kubernetes_namespace_v1.pocket_id,

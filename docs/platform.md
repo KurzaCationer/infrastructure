@@ -1,0 +1,32 @@
+# Platform goals and responsibilities
+
+This personal Kubernetes platform hosts applications for the owner and trusted collaborators. Running real services also gives the owner hands-on experience with Kubernetes. A [single node](adr/0001-run-kubernetes-on-one-node.md) keeps costs and maintenance low. If it fails, every service can go offline.
+
+## Who is responsible
+
+The owner chooses [trusted application repositories](architecture.md#trusted-application-repositories) and maintainers before enabling automatic deployment. The permission limits help contain mistakes in a release.
+
+| [Role](../GLOSSARY.md) | Responsibilities |
+| --- | --- |
+| Infrastructure operator | Approve applications and domains. Run shared services, invite users, grant application access and recover services and data. |
+| Application maintainer | Publish releases from the approved repository and assign roles within the application. No cluster administration is required. |
+
+**Approving a DNS account lets an application request routes for [every domain in that account](architecture.md#public-traffic).** Review that scope whenever an application or domain is added.
+
+Pocket ID provides shared sign-in for applications that opt in. Accounts are invitation-only by policy, declaratively enforced via `ALLOW_USER_SIGNUPS=disabled` in the [Pocket ID chart](../argocd/charts/pocket-id/templates/deployment.yaml). Each application needs a separate access grant.
+
+## What must survive project loss
+
+If the Hetzner project disappears, the operator must be able to rebuild services and restore their data without relying on a working Pocket ID installation.
+
+| Goal | Current gap |
+| --- | --- |
+| Lose at most 24 hours of account changes | [Backups](pocket-id.md#recovery-and-upgrades) are manual. A failure between maintenance windows can leave a much older recovery point. [Scheduled backups, verification and alerts](https://github.com/KurzaCationer/infrastructure/issues/17) are a priority. |
+| Recover hosted application data | The tools cover Pocket ID today. Add storage and recovery support when an application needs it. |
+| Recover without the old cluster | The [deployment safeguards](architecture.md#when-the-cluster-disappears) can block routine workflows after a sudden loss. Full recovery remains unproven. |
+
+## How to measure recovery
+
+Rehearsals are optional. Start risky experiments and recovery rehearsals manually in a temporary, isolated installation while production continues serving users. Defer a live test if credentials cannot be isolated. The [test workflow](https://github.com/KurzaCationer/infrastructure/issues/49) is still proposed work.
+
+**Test sudden loss first.** Preserve the test installation’s external accounts and state. Measure elapsed time from discovery until users can sign in and the restored applications serve their data. Use that result to set a recovery time target. A clean rebuild is a separate manual test.
