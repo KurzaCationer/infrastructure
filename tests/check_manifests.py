@@ -164,29 +164,33 @@ def check_dns(resources, name):
 
 def render_charts(apps):
     rendered = {}
-    for app in apps:
-        if app["kind"] != "Application":
-            continue
-        spec = app["spec"]
-        for source in spec.get("sources", [spec.get("source", {})]):
-            if "chart" not in source:
+    with tempfile.TemporaryDirectory() as directory:
+        for app in apps:
+            if app["kind"] != "Application":
                 continue
-            helm = source["helm"]
-            values = []
-            for path in helm["valueFiles"]:
-                values.extend(["--values", path.removeprefix("$values/")])
-            rendered[app["metadata"]["name"]] = render(
-                "helm", "template", helm["releaseName"], source["chart"],
-                "--repo", source["repoURL"], "--version", source["targetRevision"],
-                "--namespace", spec["destination"]["namespace"], *values,
-            )
+            spec = app["spec"]
+            for source in spec.get("sources", [spec.get("source", {})]):
+                if "chart" not in source:
+                    continue
+                helm = source["helm"]
+                values = []
+                for path in helm["valueFiles"]:
+                    values.extend(["--values", path.removeprefix("$values/")])
+                if "valuesObject" in helm:
+                    override = Path(directory) / f"{app['metadata']['name']}-values.yaml"
+                    override.write_text(yaml.safe_dump(helm["valuesObject"]), encoding="utf-8")
+                    values.extend(["--values", str(override)])
+                rendered[app["metadata"]["name"]] = render(
+                    "helm", "template", helm["releaseName"], source["chart"],
+                    "--repo", source["repoURL"], "--version", source["targetRevision"],
+                    "--namespace", spec["destination"]["namespace"], *values,
+                )
     for name in DNS:
         check_dns(rendered[name], name)
+    return rendered
 
 
-def main():
-    releases, outputs = bootstrap_state()
-    traefik = render_release(releases["traefik"])
+def check_traefik(traefik):
     pod = one(traefik, "DaemonSet", "traefik")["spec"]["template"]["spec"]
     container, = pod["containers"]
     ports = {(p.get("hostPort"), p["containerPort"]) for p in container["ports"] if p.get("hostPort")}
@@ -196,6 +200,25 @@ def main():
             and f"--providers.kubernetesgateway.statusaddress.ip={PUBLIC_IP}" in container["args"]
             and not any(o["kind"] in {"Gateway", "GatewayClass"} for o in traefik),
             "Traefik must serve the GitOps Gateway on the node IP")
+
+
+def check_argocd_self_managed(apps, argo, expected_url):
+    app = one(apps, "Application", "argocd")
+    require("resources-finalizer.argocd.argoproj.io" not in app["metadata"].get("finalizers", []),
+            "Self-managed Argo CD Application must not have a resources finalizer")
+    require(app["spec"]["syncPolicy"]["automated"]["prune"] is False,
+            "Self-managed Argo CD Application must disable automated prune")
+    cm = one(argo, "ConfigMap", "argocd-cm")["data"]
+    require(cm["url"] == expected_url, "Self-managed Argo CD URL override missing")
+    require("oidc.config" not in cm, "oidc.config must remain owned by terraform-identity")
+    require(one(argo, "ConfigMap", "argocd-rbac-cm")["data"]["policy.csv"].strip() == "g, argocd-admins, role:admin",
+            "Self-managed Argo CD RBAC admin group missing")
+    require(not any(o["kind"] in {"ProxyGroup", "Ingress", "Job"} for o in argo),
+            "Bootstrap extraObjects must remain owned by Terraform helm_release")
+
+
+def main():
+    releases, outputs = bootstrap_state()
     render_release(releases["bitwarden_operator"])
     render_release(releases["tailscale_operator"])
     argo = render_release(releases["argocd"])
@@ -223,7 +246,9 @@ def main():
     for listener in one(ingress, "Gateway", "public")["spec"]["listeners"]:
         require(listener["port"] == {"HTTP": 8000, "HTTPS": 8443}[listener["protocol"]],
                 "Gateway listener must match the Traefik entrypoint")
-    render_charts(apps)
+    rendered = render_charts(apps)
+    check_traefik(rendered["traefik"])
+    check_argocd_self_managed(apps, rendered["argocd"], outputs["argocd_url"]["value"])
 
 
 if __name__ == "__main__":

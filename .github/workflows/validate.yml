@@ -48,7 +48,7 @@ jobs:
       - name: Validate platform modules
         if: matrix.name == 'bootstrap'
         run: |
-          for module in argocd bitwarden-operator tailscale-operator traefik; do
+          for module in argocd bitwarden-operator tailscale-operator; do
             terraform -chdir="terraform/modules/$module" fmt -check -recursive
             terraform -chdir="terraform/modules/$module" init -backend=false -input=false
             terraform -chdir="terraform/modules/$module" validate

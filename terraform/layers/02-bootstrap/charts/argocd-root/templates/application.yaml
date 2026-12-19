@@ -20,6 +20,8 @@ spec:
         pocketHost: {{ required "Missing hostname" .Values.pocketHost | quote }}
         encryptionKeySecretId: {{ required "Missing key ID" .Values.encryptionKeySecretId | quote }}
         apiKeySecretId: {{ required "Missing API key ID" .Values.apiKeySecretId | quote }}
+        argocdUrl: {{ required "Missing Argo CD URL" .Values.argocdUrl | quote }}
+        argocdAdminGroup: {{ required "Missing Argo CD admin group" .Values.argocdAdminGroup | quote }}
   syncPolicy:
     automated:
       prune: true

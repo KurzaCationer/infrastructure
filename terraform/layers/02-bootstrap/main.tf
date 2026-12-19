@@ -1,7 +1,11 @@
-module "traefik" {
-  source = "../../modules/traefik"
+# Drop Terraform ownership of the previously bootstrapped Traefik release
+# without uninstalling it; Argo CD now manages Traefik via GitOps.
+removed {
+  from = module.traefik.helm_release.traefik
 
-  public_ingress_ipv4 = data.terraform_remote_state.cluster.outputs.public_ingress_ipv4
+  lifecycle {
+    destroy = false
+  }
 }
 
 module "bitwarden_operator" {
@@ -29,13 +33,13 @@ module "argocd" {
   root_application_name = local.root_application_name
 
   # Wait only for the Tailscale operator CRDs required by ProxyGroup.
-  # Traefik and the Bitwarden-backed workload namespaces are required by argocd_root.
+  # The Bitwarden-backed workload namespaces are required by argocd_root.
   depends_on = [module.tailscale_operator]
 }
 
 # Helm must discover the Application CRD after Argo CD has installed it.
 # Explicit dependencies ensure GitOps apps start after and destroy before
-# Traefik, the Bitwarden operator, auth Secrets, and managed namespaces.
+# the Bitwarden operator, auth Secrets, and managed namespaces.
 resource "helm_release" "argocd_root" {
   name      = "argocd-root"
   namespace = module.argocd.namespace
@@ -50,6 +54,8 @@ resource "helm_release" "argocd_root" {
     publicIPv4            = data.terraform_remote_state.cluster.outputs.public_ingress_ipv4
     encryptionKeySecretId = bitwarden-secrets_secret.pocket_id_encryption.id
     apiKeySecretId        = bitwarden-secrets_secret.pocket_id_api.id
+    argocdUrl             = local.argocd_url
+    argocdAdminGroup      = local.argocd_admin_group
   })]
 
   lifecycle {
@@ -60,7 +66,6 @@ resource "helm_release" "argocd_root" {
   }
 
   depends_on = [
-    module.traefik,
     module.bitwarden_operator,
     kubernetes_namespace_v1.platform,
     kubernetes_namespace_v1.pocket_id,

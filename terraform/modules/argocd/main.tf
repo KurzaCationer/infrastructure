@@ -1,5 +1,6 @@
-# Terraform owns this Helm release and the Tailscale operator. Future GitOps
-# applications should not adopt these resources without an ownership migration.
+# Terraform performs the initial bootstrap install and owns the Tailscale
+# Ingress, ProxyGroup, and pre-delete cleanup Job via extraObjects. Argo CD
+# manages its own chart upgrades and core configuration via GitOps afterward.
 resource "helm_release" "argocd" {
   name             = var.release_name
   namespace        = var.namespace
@@ -33,4 +34,11 @@ resource "helm_release" "argocd" {
       }
     }),
   ]
+
+  # Once bootstrapped, Argo CD self-manages chart version and core config via
+  # argocd/templates/argocd.yaml. Ignore drift here so Terraform does not
+  # downgrade or revert GitOps-managed updates.
+  lifecycle {
+    ignore_changes = [version, values]
+  }
 }

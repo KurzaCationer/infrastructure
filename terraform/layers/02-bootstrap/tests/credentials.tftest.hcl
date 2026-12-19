@@ -60,7 +60,6 @@ run "fresh_credentials" {
       output.argocd_url == "https://argocd.test.ts.net" &&
       output.pocket_id.url == "https://${local.pocket_host}" &&
       output.pocket_id.project_id == var.bitwarden_identity_project_id &&
-      module.traefik.namespace == "traefik" &&
       module.bitwarden_operator.namespace == "sm-operator-system" &&
       module.tailscale_operator.namespace == "tailscale" &&
       module.argocd.namespace == "argocd"
@@ -176,7 +175,9 @@ run "generated_identity_secrets" {
       strcontains(helm_release.argocd_root.values[0], bitwarden-secrets_secret.pocket_id_api.id) &&
       yamldecode(helm_release.argocd_root.values[0]).name == local.root_application_name &&
       yamldecode(helm_release.argocd_root.values[0]).publicIPv4 == "192.0.2.10" &&
-      yamldecode(helm_release.argocd_root.values[0]).pocketHost == local.pocket_host
+      yamldecode(helm_release.argocd_root.values[0]).pocketHost == local.pocket_host &&
+      yamldecode(helm_release.argocd_root.values[0]).argocdUrl == "https://argocd.test.ts.net" &&
+      yamldecode(helm_release.argocd_root.values[0]).argocdAdminGroup == "argocd-admins"
     )
     error_message = "Generate strong keys in Bitwarden and give Helm only their UUIDs."
   }
