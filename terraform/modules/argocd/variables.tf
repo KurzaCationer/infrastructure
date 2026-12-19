@@ -68,50 +68,13 @@ variable "root_application_name" {
   }
 }
 
-variable "ingress_hostname" {
-  description = "Short Tailscale MagicDNS hostname requested for the private Argo CD Ingress."
-  type        = string
-  default     = "argocd"
-
-  validation {
-    condition     = var.ingress_hostname != null && can(regex(local.dns_label_pattern, var.ingress_hostname))
-    error_message = "Provide a valid DNS-label Tailscale hostname."
-  }
-}
-
 variable "proxy_group_name" {
-  description = "Name of the Tailscale ingress ProxyGroup created for Argo CD."
+  description = "Name of the Tailscale ingress ProxyGroup cleaned up during pre-delete."
   type        = string
   default     = "argocd-ingress"
 
   validation {
     condition     = var.proxy_group_name != null && can(regex(local.dns_label_pattern, var.proxy_group_name))
     error_message = "Provide a valid DNS-label ProxyGroup name."
-  }
-}
-
-variable "proxy_group_tags" {
-  description = "Tailscale ACL tags assigned to the ProxyGroup pods."
-  type        = list(string)
-  default     = ["tag:kurza-k8s-proxy"]
-
-  validation {
-    condition = var.proxy_group_tags != null && length(var.proxy_group_tags) > 0 && alltrue([
-      for tag in var.proxy_group_tags : tag != null && startswith(tag, "tag:")
-    ])
-    error_message = "Provide at least one Tailscale tag starting with tag:."
-  }
-}
-
-variable "ingress_tags" {
-  description = "Tailscale ACL tags assigned to the private Argo CD service."
-  type        = list(string)
-  default     = ["tag:kurza-argocd"]
-
-  validation {
-    condition = var.ingress_tags != null && length(var.ingress_tags) > 0 && alltrue([
-      for tag in var.ingress_tags : tag != null && startswith(tag, "tag:")
-    ])
-    error_message = "Provide at least one Tailscale tag starting with tag:."
   }
 }

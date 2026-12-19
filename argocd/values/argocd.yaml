@@ -1,7 +1,7 @@
 # Self-managed Argo CD configuration.
 # Must stay aligned with the bootstrap values in terraform/modules/argocd/values/argocd.yaml.tftpl.
 # Do NOT declare configs.cm["oidc.config"] here (owned by terraform-identity via SSA).
-# Do NOT declare extraObjects here (bootstrap owns the Tailscale Ingress, ProxyGroup, and pre-delete cleanup Job).
+# Do NOT declare extraObjects here (bootstrap owns the pre-delete cleanup Job; tailscale-operator owns the Tailscale Ingress and ProxyGroup).
 fullnameOverride: argocd
 
 # One replica per component for the single-node cluster.

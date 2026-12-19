@@ -1,0 +1,31 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: bitwarden-operator
+  namespace: argocd
+  # Intentionally omit resources-finalizer.argocd.argoproj.io so deleting the
+  # root Application during destroy keeps sm-operator alive while BitwardenSecret
+  # objects and namespaces are finalized.
+spec:
+  project: default
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: sm-operator-system
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+    - CreateNamespace=true
+    - ServerSideApply=true
+  source:
+    repoURL: https://charts.bitwarden.com
+    chart: sm-operator
+    targetRevision: 2.0.3
+    helm:
+      releaseName: sm-operator
+      valuesObject:
+        settings:
+          cloudRegion: ""
+          bwApiUrlOverride: {{ required "Missing Bitwarden API URL" .Values.bitwardenApiUrl | quote }}
+          bwIdentityUrlOverride: {{ required "Missing Bitwarden identity URL" .Values.bitwardenIdentityUrl | quote }}

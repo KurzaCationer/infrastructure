@@ -16,6 +16,10 @@ spec:
     helm:
       valuesObject:
         organizationId: {{ required "Missing organization" .Values.organizationId | quote }}
+        bitwardenApiUrl: {{ required "Missing Bitwarden API URL" .Values.bitwardenApiUrl | quote }}
+        bitwardenIdentityUrl: {{ required "Missing Bitwarden identity URL" .Values.bitwardenIdentityUrl | quote }}
+        tailscaleClientIdSecretId: {{ required "Missing Tailscale client ID secret UUID" .Values.tailscaleClientIdSecretId | quote }}
+        tailscaleClientSecretSecretId: {{ required "Missing Tailscale client secret UUID" .Values.tailscaleClientSecretSecretId | quote }}
         publicIPv4: {{ required "Missing ingress IP" .Values.publicIPv4 | quote }}
         pocketHost: {{ required "Missing hostname" .Values.pocketHost | quote }}
         encryptionKeySecretId: {{ required "Missing key ID" .Values.encryptionKeySecretId | quote }}

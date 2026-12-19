@@ -4,6 +4,27 @@ variables {
   url = "https://argocd.test.ts.net"
 }
 
+run "custom_names" {
+  command = plan
+  variables {
+    release_name          = "gitops"
+    namespace             = "gitops-system"
+    admin_group           = "platform-admins"
+    root_application_name = "cluster-root"
+    proxy_group_name      = "gitops-ingress"
+  }
+
+  assert {
+    condition = (
+      yamldecode(helm_release.argocd.values[0]).fullnameOverride == "gitops" &&
+      strcontains(helm_release.argocd.values[0], "gitops-ingress") &&
+      strcontains(helm_release.argocd.values[0], "cluster-root") &&
+      strcontains(helm_release.argocd.values[0], "g, platform-admins, role:admin")
+    )
+    error_message = "Custom release names, RBAC group, root Application name, and ProxyGroup name must propagate into Helm values."
+  }
+}
+
 run "default_configuration" {
   command = apply
 
@@ -14,34 +35,12 @@ run "default_configuration" {
       output.url == "https://argocd.test.ts.net" &&
       output.admin_group == "argocd-admins" &&
       yamldecode(helm_release.argocd.values[0]).configs.rbac["policy.csv"] == "g, argocd-admins, role:admin\n" &&
-      yamldecode(helm_release.argocd.values[1]).configs.cm.url == "https://argocd.test.ts.net"
+      yamldecode(helm_release.argocd.values[1]).configs.cm.url == "https://argocd.test.ts.net" &&
+      strcontains(helm_release.argocd.values[0], "argocd-tailscale-cleanup") &&
+      !strcontains(helm_release.argocd.values[0], "kind: ProxyGroup") &&
+      !strcontains(helm_release.argocd.values[0], "kind: Ingress")
     )
-    error_message = "Argo CD must configure the supplied URL, RBAC admin group, and default Tailscale ingress."
-  }
-}
-
-run "custom_names_and_tags" {
-  command = plan
-  variables {
-    release_name          = "gitops"
-    namespace             = "gitops-system"
-    admin_group           = "platform-admins"
-    root_application_name = "cluster-root"
-    ingress_hostname      = "gitops"
-    proxy_group_name      = "gitops-ingress"
-    proxy_group_tags      = ["tag:proxy-a", "tag:proxy-b"]
-    ingress_tags          = ["tag:gitops-a", "tag:gitops-b"]
-  }
-
-  assert {
-    condition = (
-      yamldecode(helm_release.argocd.values[0]).fullnameOverride == "gitops" &&
-      strcontains(helm_release.argocd.values[0], "tag:proxy-a") &&
-      strcontains(helm_release.argocd.values[0], "tag:gitops-a,tag:gitops-b") &&
-      strcontains(helm_release.argocd.values[0], "cluster-root") &&
-      strcontains(helm_release.argocd.values[0], "g, platform-admins, role:admin")
-    )
-    error_message = "Custom release names, RBAC group, root Application name, and tags must propagate into Helm values."
+    error_message = "Argo CD bootstrap must configure URL, RBAC admin group, and pre-delete cleanup without ProxyGroup or Ingress."
   }
 }
 
@@ -61,16 +60,4 @@ run "reject_invalid_admin_group" {
   command = plan
   variables { admin_group = "bad,group" }
   expect_failures = [var.admin_group]
-}
-
-run "reject_untagged_proxy_group" {
-  command = plan
-  variables { proxy_group_tags = ["proxy"] }
-  expect_failures = [var.proxy_group_tags]
-}
-
-run "reject_empty_ingress_tags" {
-  command = plan
-  variables { ingress_tags = [] }
-  expect_failures = [var.ingress_tags]
 }

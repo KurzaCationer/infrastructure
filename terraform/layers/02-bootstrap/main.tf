@@ -1,5 +1,5 @@
-# Drop Terraform ownership of the previously bootstrapped Traefik release
-# without uninstalling it; Argo CD now manages Traefik via GitOps.
+# Drop Terraform ownership of previously bootstrapped Helm releases without
+# uninstalling them; Argo CD now manages Traefik, Bitwarden, and Tailscale.
 removed {
   from = module.traefik.helm_release.traefik
 
@@ -8,21 +8,28 @@ removed {
   }
 }
 
-module "bitwarden_operator" {
-  source = "../../modules/bitwarden-operator"
+removed {
+  from = module.bitwarden_operator.helm_release.bitwarden_operator
 
-  api_url      = var.bitwarden_api_url
-  identity_url = var.bitwarden_identity_url
+  lifecycle {
+    destroy = false
+  }
 }
 
-module "tailscale_operator" {
-  source = "../../modules/tailscale-operator"
+removed {
+  from = module.tailscale_operator.helm_release.tailscale_credentials
 
-  namespace                 = kubernetes_namespace_v1.platform["tailscale"].metadata[0].name
-  bitwarden_organization_id = var.bitwarden_organization_id
-  oauth_secret_ids          = var.tailscale_operator_secret_ids
+  lifecycle {
+    destroy = false
+  }
+}
 
-  depends_on = [module.bitwarden_operator, kubernetes_secret_v1.bitwarden_auth]
+removed {
+  from = module.tailscale_operator.helm_release.tailscale_operator
+
+  lifecycle {
+    destroy = false
+  }
 }
 
 module "argocd" {
@@ -31,15 +38,11 @@ module "argocd" {
   url                   = local.argocd_url
   admin_group           = local.argocd_admin_group
   root_application_name = local.root_application_name
-
-  # Wait only for the Tailscale operator CRDs required by ProxyGroup.
-  # The Bitwarden-backed workload namespaces are required by argocd_root.
-  depends_on = [module.tailscale_operator]
 }
 
 # Helm must discover the Application CRD after Argo CD has installed it.
 # Explicit dependencies ensure GitOps apps start after and destroy before
-# the Bitwarden operator, auth Secrets, and managed namespaces.
+# the Bitwarden auth Secrets and managed namespaces.
 resource "helm_release" "argocd_root" {
   name      = "argocd-root"
   namespace = module.argocd.namespace
@@ -48,14 +51,18 @@ resource "helm_release" "argocd_root" {
   timeout   = 600
 
   values = [yamlencode({
-    name                  = local.root_application_name
-    pocketHost            = local.pocket_host
-    organizationId        = var.bitwarden_organization_id
-    publicIPv4            = data.terraform_remote_state.cluster.outputs.public_ingress_ipv4
-    encryptionKeySecretId = bitwarden-secrets_secret.pocket_id_encryption.id
-    apiKeySecretId        = bitwarden-secrets_secret.pocket_id_api.id
-    argocdUrl             = local.argocd_url
-    argocdAdminGroup      = local.argocd_admin_group
+    name                          = local.root_application_name
+    pocketHost                    = local.pocket_host
+    organizationId                = var.bitwarden_organization_id
+    bitwardenApiUrl               = var.bitwarden_api_url
+    bitwardenIdentityUrl          = var.bitwarden_identity_url
+    tailscaleClientIdSecretId     = var.tailscale_operator_secret_ids.client_id
+    tailscaleClientSecretSecretId = var.tailscale_operator_secret_ids.client_secret
+    publicIPv4                    = data.terraform_remote_state.cluster.outputs.public_ingress_ipv4
+    encryptionKeySecretId         = bitwarden-secrets_secret.pocket_id_encryption.id
+    apiKeySecretId                = bitwarden-secrets_secret.pocket_id_api.id
+    argocdUrl                     = local.argocd_url
+    argocdAdminGroup              = local.argocd_admin_group
   })]
 
   lifecycle {
@@ -66,7 +73,6 @@ resource "helm_release" "argocd_root" {
   }
 
   depends_on = [
-    module.bitwarden_operator,
     kubernetes_namespace_v1.platform,
     kubernetes_namespace_v1.pocket_id,
     kubernetes_secret_v1.bitwarden_auth,

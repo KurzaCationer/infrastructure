@@ -1,5 +1,6 @@
-# Terraform owns this Helm release and the operator. Future GitOps applications
-# should not adopt these same resources without an explicit ownership migration.
+# Terraform performs the initial Helm bootstrap and owns the pre-delete cleanup
+# Job. Argo CD manages its own core configuration via argocd/values/argocd.yaml,
+# and tailscale-operator manages the Argo CD Tailscale ProxyGroup and Ingress.
 fullnameOverride: ${release_name}
 
 # One replica per component for the single-node cluster.
@@ -148,36 +149,3 @@ extraObjects:
                   mountPath: /etc/cleanup
                   readOnly: true
               args: [delete, proxygroup.tailscale.com, ${proxy_group_name}, --ignore-not-found=true, --wait=true, --timeout=120s, --request-timeout=30s]
-  - apiVersion: tailscale.com/v1alpha1
-    kind: ProxyGroup
-    metadata:
-      name: ${proxy_group_name}
-    spec:
-      type: ingress
-      # A ProxyGroup creates a Tailscale Service even with a single replica.
-      replicas: 1
-      tags: ${jsonencode(proxy_group_tags)}
-  - apiVersion: networking.k8s.io/v1
-    kind: Ingress
-    metadata:
-      name: ${release_name}
-      namespace: ${namespace}
-      annotations:
-        tailscale.com/proxy-group: ${proxy_group_name}
-        tailscale.com/tags: ${jsonencode(join(",", ingress_tags))}
-        tailscale.com/funnel: "false"
-    spec:
-      ingressClassName: tailscale
-      tls:
-        - hosts:
-            - ${ingress_hostname}
-      rules:
-        - http:
-            paths:
-              - path: /
-                pathType: Prefix
-                backend:
-                  service:
-                    name: ${release_name}-server
-                    port:
-                      number: 80

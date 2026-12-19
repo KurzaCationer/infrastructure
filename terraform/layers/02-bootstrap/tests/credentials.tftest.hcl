@@ -60,11 +60,9 @@ run "fresh_credentials" {
       output.argocd_url == "https://argocd.test.ts.net" &&
       output.pocket_id.url == "https://${local.pocket_host}" &&
       output.pocket_id.project_id == var.bitwarden_identity_project_id &&
-      module.bitwarden_operator.namespace == "sm-operator-system" &&
-      module.tailscale_operator.namespace == "tailscale" &&
       module.argocd.namespace == "argocd"
     )
-    error_message = "Fresh bootstrap must initialize BWS auth in all five namespaces and wire all platform modules."
+    error_message = "Fresh bootstrap must initialize BWS auth in all five namespaces and wire Argo CD bootstrap."
   }
 }
 
@@ -174,6 +172,10 @@ run "generated_identity_secrets" {
       strcontains(helm_release.argocd_root.values[0], bitwarden-secrets_secret.pocket_id_encryption.id) &&
       strcontains(helm_release.argocd_root.values[0], bitwarden-secrets_secret.pocket_id_api.id) &&
       yamldecode(helm_release.argocd_root.values[0]).name == local.root_application_name &&
+      yamldecode(helm_release.argocd_root.values[0]).bitwardenApiUrl == "https://api.bitwarden.com" &&
+      yamldecode(helm_release.argocd_root.values[0]).bitwardenIdentityUrl == "https://identity.bitwarden.com" &&
+      yamldecode(helm_release.argocd_root.values[0]).tailscaleClientIdSecretId == "00000000-0000-0000-0000-000000000002" &&
+      yamldecode(helm_release.argocd_root.values[0]).tailscaleClientSecretSecretId == "00000000-0000-0000-0000-000000000003" &&
       yamldecode(helm_release.argocd_root.values[0]).publicIPv4 == "192.0.2.10" &&
       yamldecode(helm_release.argocd_root.values[0]).pocketHost == local.pocket_host &&
       yamldecode(helm_release.argocd_root.values[0]).argocdUrl == "https://argocd.test.ts.net" &&

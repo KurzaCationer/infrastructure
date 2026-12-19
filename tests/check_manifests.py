@@ -96,7 +96,8 @@ def render_release(release):
 def children(objects, name):
     app = one(objects, "Application", name)["spec"]
     require(app["syncPolicy"]["automated"].get("enabled", True), f"{name} sync disabled")
-    source = app["source"]
+    sources = app.get("sources", [app.get("source", {})])
+    source, = [item for item in sources if "path" in item]
     return render_release({
         "name": name, "namespace": app["destination"]["namespace"],
         "chart": str(Path(source["path"]).resolve()),
@@ -174,7 +175,7 @@ def render_charts(apps):
                     continue
                 helm = source["helm"]
                 values = []
-                for path in helm["valueFiles"]:
+                for path in helm.get("valueFiles", []):
                     values.extend(["--values", path.removeprefix("$values/")])
                 if "valuesObject" in helm:
                     override = Path(directory) / f"{app['metadata']['name']}-values.yaml"
@@ -217,19 +218,54 @@ def check_argocd_self_managed(apps, argo, expected_url):
             "Bootstrap extraObjects must remain owned by Terraform helm_release")
 
 
+def check_bitwarden_operator(apps, bw_chart):
+    app = one(apps, "Application", "bitwarden-operator")
+    require("resources-finalizer.argocd.argoproj.io" not in app["metadata"].get("finalizers", []),
+            "Bitwarden operator Application must not have a resources finalizer")
+    require(app["spec"]["source"]["helm"]["valuesObject"]["settings"] == {
+        "cloudRegion": "",
+        "bwApiUrlOverride": "https://api.bitwarden.com",
+        "bwIdentityUrlOverride": "https://identity.bitwarden.com",
+    }, "Unexpected Bitwarden operator Helm settings")
+    require(bool(bw_chart), "Bitwarden operator chart must render Kubernetes resources")
+
+
+def check_tailscale_operator(apps, ts_chart, ts_platform):
+    app = one(apps, "Application", "tailscale-operator")
+    require("resources-finalizer.argocd.argoproj.io" not in app["metadata"].get("finalizers", []),
+            "Tailscale operator Application must not have a resources finalizer")
+    require(bool(app["spec"]["syncPolicy"].get("retry")),
+            "Tailscale operator Application must configure sync retries for BitwardenSecret CRD startup")
+    one(ts_chart, "Deployment", "operator")
+    oauth = mappings(ts_platform, "tailscale", "operator-oauth")
+    require(oauth == {"client_id": str(UUID(int=2)), "client_secret": str(UUID(int=3))}, "OAuth keys")
+    proxy_group = one(ts_platform, "ProxyGroup", "argocd-ingress")
+    require(proxy_group["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"] == "1"
+            and proxy_group["spec"]["tags"] == ["tag:kurza-k8s-proxy"],
+            "Unexpected Argo CD Tailscale ProxyGroup")
+    ingress = one(ts_platform, "Ingress", "argocd")
+    annotations = ingress["metadata"]["annotations"]
+    require(ingress["metadata"]["namespace"] == "argocd"
+            and annotations["argocd.argoproj.io/sync-wave"] == "2"
+            and annotations["tailscale.com/proxy-group"] == "argocd-ingress"
+            and annotations["tailscale.com/tags"] == "tag:kurza-argocd"
+            and ingress["spec"]["ingressClassName"] == "tailscale",
+            "Unexpected Argo CD Tailscale Ingress")
+
+
 def main():
     releases, outputs = bootstrap_state()
-    render_release(releases["bitwarden_operator"])
-    render_release(releases["tailscale_operator"])
     argo = render_release(releases["argocd"])
     require(one(argo, "ConfigMap", "argocd-cm")["data"]["url"] == outputs["argocd_url"]["value"],
             "Argo CD URL override missing")
     one(argo, "Job", "argocd-tailscale-cleanup")
-    one(argo, "Ingress", "argocd")
-    oauth = mappings(render_release(releases["tailscale_credentials"]), "tailscale", "operator-oauth")
-    require(oauth == {"client_id": str(UUID(int=2)), "client_secret": str(UUID(int=3))}, "OAuth keys")
+    require(not any(o["kind"] in {"ProxyGroup", "Ingress"} for o in argo),
+            "Argo CD bootstrap must not create Tailscale ProxyGroup or Ingress")
     root = render_release(releases["argocd_root"])
     apps = children(root, "infrastructure")
+    for name in ("tailscale-operator", "public-ingress", "pocket-id"):
+        require(bool(one(apps, "Application", name)["spec"]["syncPolicy"].get("retry")),
+                f"{name} must configure sync retries for operator CRD startup")
     require(one(apps, "Application", "showcase-portfolio")["spec"]["project"] == "showcase",
             "Portfolio must use its own project")
     one(apps, "AppProject", "showcase")
@@ -246,7 +282,10 @@ def main():
     for listener in one(ingress, "Gateway", "public")["spec"]["listeners"]:
         require(listener["port"] == {"HTTP": 8000, "HTTPS": 8443}[listener["protocol"]],
                 "Gateway listener must match the Traefik entrypoint")
+    ts_platform = children(apps, "tailscale-operator")
     rendered = render_charts(apps)
+    check_bitwarden_operator(apps, rendered["bitwarden-operator"])
+    check_tailscale_operator(apps, rendered["tailscale-operator"], ts_platform)
     check_traefik(rendered["traefik"])
     check_argocd_self_managed(apps, rendered["argocd"], outputs["argocd_url"]["value"])
 
