@@ -35,32 +35,24 @@ run "eu_endpoints" {
 
 run "reject_http_api_url" {
   command = plan
-  variables {
-    api_url = "http://api.bitwarden.com"
-  }
+  variables { api_url = "http://api.bitwarden.com" }
   expect_failures = [var.api_url]
 }
 
 run "reject_null_identity_url" {
   command = plan
-  variables {
-    identity_url = null
-  }
+  variables { identity_url = null }
   expect_failures = [var.identity_url]
 }
 
 run "reject_invalid_chart_version" {
   command = plan
-  variables {
-    chart_version = "latest"
-  }
+  variables { chart_version = "latest" }
   expect_failures = [var.chart_version]
 }
 
 run "reject_invalid_namespace" {
   command = plan
-  variables {
-    namespace = "Bad_Namespace"
-  }
+  variables { namespace = "Bad_Namespace" }
   expect_failures = [var.namespace]
 }

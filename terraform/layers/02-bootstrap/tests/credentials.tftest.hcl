@@ -86,105 +86,79 @@ run "rotate_credentials" {
 
 run "invalid_state_bucket" {
   command = plan
-  variables {
-    state_bucket = " "
-  }
+  variables { state_bucket = " " }
   expect_failures = [var.state_bucket]
 }
 
 run "null_aws_region" {
   command = plan
-  variables {
-    aws_region = null
-  }
+  variables { aws_region = null }
   expect_failures = [var.aws_region]
 }
 
 run "invalid_organization" {
   command = plan
-  variables {
-    bitwarden_organization_id = "invalid"
-  }
+  variables { bitwarden_organization_id = "invalid" }
   expect_failures = [var.bitwarden_organization_id]
 }
 
 run "null_organization" {
   command = plan
-  variables {
-    bitwarden_organization_id = null
-  }
+  variables { bitwarden_organization_id = null }
   expect_failures = [var.bitwarden_organization_id]
 }
 
 run "null_identity_project" {
   command = plan
-  variables {
-    bitwarden_identity_project_id = null
-  }
+  variables { bitwarden_identity_project_id = null }
   expect_failures = [var.bitwarden_identity_project_id]
 }
 
 run "invalid_domain" {
   command = plan
-  variables {
-    tailscale_magicdns_domain = "test-.ts.net"
-  }
+  variables { tailscale_magicdns_domain = "test-.ts.net" }
   expect_failures = [var.tailscale_magicdns_domain]
 }
 
 run "null_domain" {
   command = plan
-  variables {
-    tailscale_magicdns_domain = null
-  }
+  variables { tailscale_magicdns_domain = null }
   expect_failures = [var.tailscale_magicdns_domain]
 }
 
 run "null_operator_token" {
   command = plan
-  variables {
-    bitwarden_operator_access_token = null
-  }
+  variables { bitwarden_operator_access_token = null }
   expect_failures = [var.bitwarden_operator_access_token]
 }
 
 run "invalid_token_revision" {
   command = plan
-  variables {
-    bitwarden_operator_access_token_revision = 1.5
-  }
+  variables { bitwarden_operator_access_token_revision = 1.5 }
   expect_failures = [var.bitwarden_operator_access_token_revision]
 }
 
 run "invalid_bitwarden_api_url" {
   command = plan
-  variables {
-    bitwarden_api_url = "http://api.bitwarden.com"
-  }
+  variables { bitwarden_api_url = "http://api.bitwarden.com" }
   expect_failures = [var.bitwarden_api_url]
 }
 
 run "null_bitwarden_identity_url" {
   command = plan
-  variables {
-    bitwarden_identity_url = null
-  }
+  variables { bitwarden_identity_url = null }
   expect_failures = [var.bitwarden_identity_url]
 }
 
 run "null_operator_oauth_ids" {
   command = plan
-  variables {
-    tailscale_operator_secret_ids = null
-  }
+  variables { tailscale_operator_secret_ids = null }
   expect_failures = [var.tailscale_operator_secret_ids]
 }
 
 run "invalid_operator_oauth_id" {
   command = plan
-  variables {
-    tailscale_operator_secret_ids = merge(var.tailscale_operator_secret_ids, { client_secret = "not-a-uuid" })
-  }
+  variables { tailscale_operator_secret_ids = merge(var.tailscale_operator_secret_ids, { client_secret = "not-a-uuid" }) }
   expect_failures = [var.tailscale_operator_secret_ids]
 }
 

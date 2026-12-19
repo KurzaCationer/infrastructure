@@ -30,48 +30,36 @@ run "valid_configuration" {
 
 run "reject_null_oauth_ids" {
   command = plan
-  variables {
-    oauth_secret_ids = null
-  }
+  variables { oauth_secret_ids = null }
   expect_failures = [var.oauth_secret_ids]
 }
 
 run "reject_malformed_oauth_id" {
   command = plan
-  variables {
-    oauth_secret_ids = merge(var.oauth_secret_ids, { client_secret = "not-a-uuid" })
-  }
+  variables { oauth_secret_ids = merge(var.oauth_secret_ids, { client_secret = "not-a-uuid" }) }
   expect_failures = [var.oauth_secret_ids]
 }
 
 run "reject_null_oauth_field" {
   command = plan
-  variables {
-    oauth_secret_ids = merge(var.oauth_secret_ids, { client_id = null })
-  }
+  variables { oauth_secret_ids = merge(var.oauth_secret_ids, { client_id = null }) }
   expect_failures = [var.oauth_secret_ids]
 }
 
 run "reject_invalid_organization" {
   command = plan
-  variables {
-    bitwarden_organization_id = "invalid"
-  }
+  variables { bitwarden_organization_id = "invalid" }
   expect_failures = [var.bitwarden_organization_id]
 }
 
 run "reject_untagged_operator" {
   command = plan
-  variables {
-    operator_tags = ["kurza-k8s-operator"]
-  }
+  variables { operator_tags = ["kurza-k8s-operator"] }
   expect_failures = [var.operator_tags]
 }
 
 run "reject_untagged_proxy" {
   command = plan
-  variables {
-    proxy_default_tags = "kurza-k8s-proxy"
-  }
+  variables { proxy_default_tags = "kurza-k8s-proxy" }
   expect_failures = [var.proxy_default_tags]
 }

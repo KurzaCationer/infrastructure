@@ -129,16 +129,12 @@ run "reject_non_https_urls" {
 
 run "reject_empty_state_bucket" {
   command = plan
-  variables {
-    state_bucket = ""
-  }
+  variables { state_bucket = "" }
   expect_failures = [var.state_bucket]
 }
 
 run "reject_null_aws_region" {
   command = plan
-  variables {
-    aws_region = null
-  }
+  variables { aws_region = null }
   expect_failures = [var.aws_region]
 }

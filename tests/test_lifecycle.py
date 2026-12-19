@@ -67,41 +67,46 @@ class DeploymentTests(unittest.TestCase):
     def test_maintenance_coalesces_pushes_and_requires_matching_session(self):
         uid = "12345678-1234-1234-1234-123456789123"
         marker = f"maintenance:42:{uid}"
-        with (tempfile.TemporaryDirectory() as work,
-              patch.dict(os.environ, GITHUB_EVENT_NAME="push", GITHUB_REF="refs/heads/main",
-                         GITHUB_OUTPUT=str(Path(work) / "output"), GITHUB_RUN_ATTEMPT="1",
-                         CONFIRMATION="destroy", RECOVERY="verified", CLAIM_UID=uid, GITHUB_RUN_ID="42",
-                         MAINTENANCE_RUN="", REBUILD="false"),
-              patch.object(lifecycle, "read", return_value="enabled") as read,
-              patch.object(lifecycle, "write") as write):
-            lifecycle.transition("pause")
-            write.assert_called_once_with(marker)
-            read.return_value = marker
-            lifecycle.check("deploy")
-            write.assert_called_with(marker + ":pending")
-            read.return_value += ":pending"
-            write.reset_mock()
-            lifecycle.check("deploy")
-            self.assertIn("allowed=false", Path(os.environ["GITHUB_OUTPUT"]).read_text())
-            os.environ["GITHUB_EVENT_NAME"] = "workflow_dispatch"
-            for operation in ("deploy", "destroy", "release", "pause", "adopt"):
-                with self.assertRaises(SystemExit):
-                    lifecycle.check(operation)
-            os.environ["MAINTENANCE_RUN"] = "41"
-            with self.assertRaises(SystemExit):
+        with tempfile.TemporaryDirectory() as work:
+            output = Path(work) / "output"
+            with (
+                patch.dict(os.environ, GITHUB_EVENT_NAME="push", GITHUB_REF="refs/heads/main",
+                           GITHUB_OUTPUT=str(output), GITHUB_RUN_ATTEMPT="1",
+                           CONFIRMATION="destroy", RECOVERY="verified", CLAIM_UID=uid, GITHUB_RUN_ID="42",
+                           MAINTENANCE_RUN="", REBUILD="false"),
+                patch.object(lifecycle, "read", return_value="enabled") as read,
+                patch.object(lifecycle, "write") as write,
+            ):
+                lifecycle.transition("pause")
+                write.assert_called_once_with(marker)
+                read.return_value = marker
                 lifecycle.check("deploy")
-            os.environ["MAINTENANCE_RUN"] = "42"
-            with patch.dict(os.environ, CLAIM_UID="wrong"), self.assertRaises(SystemExit):
+                write.assert_called_with(marker + ":pending")
+                read.return_value += ":pending"
+                write.reset_mock()
+                lifecycle.check("deploy")
+                self.assertIn("allowed=false", output.read_text())
+
+                os.environ["GITHUB_EVENT_NAME"] = "workflow_dispatch"
+                for operation in ("deploy", "destroy", "release", "pause", "adopt"):
+                    with self.assertRaises(SystemExit):
+                        lifecycle.check(operation)
+                os.environ["MAINTENANCE_RUN"] = "41"
+                with self.assertRaises(SystemExit):
+                    lifecycle.check("deploy")
+                os.environ["MAINTENANCE_RUN"] = "42"
+                with patch.dict(os.environ, CLAIM_UID="wrong"), self.assertRaises(SystemExit):
+                    lifecycle.check("release")
+
+                lifecycle.check("restrict")
                 lifecycle.check("release")
-            lifecycle.check("restrict")
-            lifecycle.check("release")
-            write.assert_not_called()
-            lifecycle.check("deploy")
-            write.assert_called_once_with("enabled")
-            self.assertTrue(Path(os.environ["GITHUB_OUTPUT"]).read_text().endswith("allowed=true\nstatus=enabled\n"))
-            read.return_value = marker
-            lifecycle.check("deploy")
-            self.assertTrue(Path(os.environ["GITHUB_OUTPUT"]).read_text().endswith("allowed=false\nstatus=enabled\n"))
+                write.assert_not_called()
+                lifecycle.check("deploy")
+                write.assert_called_once_with("enabled")
+                self.assertTrue(output.read_text().endswith("allowed=true\nstatus=enabled\n"))
+                read.return_value = marker
+                lifecycle.check("deploy")
+                self.assertTrue(output.read_text().endswith("allowed=false\nstatus=enabled\n"))
 
     def test_stale_dispatch_blocked_before_mutations(self):
         with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/main",

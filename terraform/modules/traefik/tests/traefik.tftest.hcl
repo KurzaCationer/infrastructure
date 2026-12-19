@@ -25,24 +25,18 @@ run "valid_configuration" {
 
 run "reject_invalid_ipv4" {
   command = plan
-  variables {
-    public_ingress_ipv4 = "2001:db8::1"
-  }
+  variables { public_ingress_ipv4 = "2001:db8::1" }
   expect_failures = [var.public_ingress_ipv4]
 }
 
 run "reject_null_ipv4" {
   command = plan
-  variables {
-    public_ingress_ipv4 = null
-  }
+  variables { public_ingress_ipv4 = null }
   expect_failures = [var.public_ingress_ipv4]
 }
 
 run "reject_invalid_chart_version" {
   command = plan
-  variables {
-    chart_version = "42.x"
-  }
+  variables { chart_version = "42.x" }
   expect_failures = [var.chart_version]
 }

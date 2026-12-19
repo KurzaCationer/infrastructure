@@ -34,9 +34,7 @@ run "valid_single_node" {
 
 run "empty_nodes" {
   command = plan
-  variables {
-    nodes = {}
-  }
+  variables { nodes = {} }
 
   assert {
     condition     = length(output.node_keys) == 0
@@ -46,9 +44,7 @@ run "empty_nodes" {
 
 run "reject_invalid_version" {
   command = plan
-  variables {
-    tailscale_version = "v1.106.6"
-  }
+  variables { tailscale_version = "v1.106.6" }
   expect_failures = [var.tailscale_version]
 }
 
@@ -64,16 +60,12 @@ run "reject_empty_node_host" {
 
 run "reject_null_key" {
   command = plan
-  variables {
-    ssh_private_key = null
-  }
+  variables { ssh_private_key = null }
   expect_failures = [var.ssh_private_key]
 }
 
 run "reject_invalid_timeout" {
   command = plan
-  variables {
-    ssh_timeout = "forever"
-  }
+  variables { ssh_timeout = "forever" }
   expect_failures = [var.ssh_timeout]
 }

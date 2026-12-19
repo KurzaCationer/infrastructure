@@ -70,9 +70,7 @@ run "valid_inputs" {
 
 run "x86_server_architecture" {
   command = plan
-  variables {
-    server_type = "cx22"
-  }
+  variables { server_type = "cx22" }
 
   assert {
     condition     = local.enabled_architectures == ["x86"]
@@ -82,96 +80,72 @@ run "x86_server_architecture" {
 
 run "malformed_token_id" {
   command = plan
-  variables {
-    bitwarden_secret_ids = merge(var.bitwarden_secret_ids, { hcloud_token = "invalid" })
-  }
+  variables { bitwarden_secret_ids = merge(var.bitwarden_secret_ids, { hcloud_token = "invalid" }) }
   expect_failures = [var.bitwarden_secret_ids]
 }
 
 run "empty_public_key_id" {
   command = plan
-  variables {
-    bitwarden_secret_ids = merge(var.bitwarden_secret_ids, { ssh_public_key = "" })
-  }
+  variables { bitwarden_secret_ids = merge(var.bitwarden_secret_ids, { ssh_public_key = "" }) }
   expect_failures = [var.bitwarden_secret_ids]
 }
 
 run "null_private_key_id" {
   command = plan
-  variables {
-    bitwarden_secret_ids = merge(var.bitwarden_secret_ids, { ssh_private_key = null })
-  }
+  variables { bitwarden_secret_ids = merge(var.bitwarden_secret_ids, { ssh_private_key = null }) }
   expect_failures = [var.bitwarden_secret_ids]
 }
 
 run "null_credentials" {
   command = plan
-  variables {
-    bitwarden_secret_ids = null
-  }
+  variables { bitwarden_secret_ids = null }
   expect_failures = [var.bitwarden_secret_ids]
 }
 
 run "empty_auth_key" {
   command = plan
-  variables {
-    tailscale_auth_key = "   "
-  }
+  variables { tailscale_auth_key = "   " }
   expect_failures = [var.tailscale_auth_key]
 }
 
 run "null_auth_key" {
   command = plan
-  variables {
-    tailscale_auth_key = null
-  }
+  variables { tailscale_auth_key = null }
   expect_failures = [var.tailscale_auth_key]
 }
 
 run "invalid_suffix" {
   command = plan
-  variables {
-    tailscale_magicdns_domain = "test.ts.net.example"
-  }
+  variables { tailscale_magicdns_domain = "test.ts.net.example" }
   expect_failures = [var.tailscale_magicdns_domain]
 }
 
 run "invalid_label" {
   command = plan
-  variables {
-    tailscale_magicdns_domain = "-test.ts.net"
-  }
+  variables { tailscale_magicdns_domain = "-test.ts.net" }
   expect_failures = [var.tailscale_magicdns_domain]
 }
 
 run "null_domain" {
   command = plan
-  variables {
-    tailscale_magicdns_domain = null
-  }
+  variables { tailscale_magicdns_domain = null }
   expect_failures = [var.tailscale_magicdns_domain]
 }
 
 run "invalid_cluster_name" {
   command = plan
-  variables {
-    cluster_name = "Bad_Cluster"
-  }
+  variables { cluster_name = "Bad_Cluster" }
   expect_failures = [var.cluster_name]
 }
 
 run "invalid_location" {
   command = plan
-  variables {
-    location = "ash"
-  }
+  variables { location = "ash" }
   expect_failures = [var.location]
 }
 
 run "invalid_server_type" {
   command = plan
-  variables {
-    server_type = "CAX 21"
-  }
+  variables { server_type = "CAX 21" }
   expect_failures = [var.server_type]
 }

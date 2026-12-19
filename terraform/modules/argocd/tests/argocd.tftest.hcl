@@ -47,40 +47,30 @@ run "custom_names_and_tags" {
 
 run "reject_http_url" {
   command = plan
-  variables {
-    url = "http://argocd.test.ts.net"
-  }
+  variables { url = "http://argocd.test.ts.net" }
   expect_failures = [var.url]
 }
 
 run "reject_null_url" {
   command = plan
-  variables {
-    url = null
-  }
+  variables { url = null }
   expect_failures = [var.url]
 }
 
 run "reject_invalid_admin_group" {
   command = plan
-  variables {
-    admin_group = "bad,group"
-  }
+  variables { admin_group = "bad,group" }
   expect_failures = [var.admin_group]
 }
 
 run "reject_untagged_proxy_group" {
   command = plan
-  variables {
-    proxy_group_tags = ["proxy"]
-  }
+  variables { proxy_group_tags = ["proxy"] }
   expect_failures = [var.proxy_group_tags]
 }
 
 run "reject_empty_ingress_tags" {
   command = plan
-  variables {
-    ingress_tags = []
-  }
+  variables { ingress_tags = [] }
   expect_failures = [var.ingress_tags]
 }
