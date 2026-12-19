@@ -27,5 +27,5 @@ spec:
       valuesObject:
         settings:
           cloudRegion: ""
-          bwApiUrlOverride: {{ required "Missing Bitwarden API URL" .Values.bitwardenApiUrl | quote }}
-          bwIdentityUrlOverride: {{ required "Missing Bitwarden identity URL" .Values.bitwardenIdentityUrl | quote }}
+          bwApiUrlOverride: https://api.bitwarden.com
+          bwIdentityUrlOverride: https://identity.bitwarden.com

@@ -46,10 +46,14 @@ run "valid_inputs" {
     condition = (
       local.tailscale_nodes["node"].id == "1" &&
       local.tailscale_nodes["node"].host == "node.test-tailnet.ts.net" &&
-      module.tailscale_upgrade.node_keys == tolist(["node"]) &&
-      module.tailscale_upgrade.tailscale_version == local.tailscale_node_version
+      length(local.tailscale_update_sha256) == 64 &&
+      tolist(terraform_data.tailscale_version["node"].triggers_replace) == tolist([
+        "1",
+        local.tailscale_node_version,
+        local.tailscale_update_sha256,
+      ])
     )
-    error_message = "Cluster must pass control-plane nodes and Tailscale version to tailscale_upgrade."
+    error_message = "Cluster must track control-plane node ID, Tailscale version, and upgrade script digest."
   }
 
   assert {

@@ -22,12 +22,12 @@
   ],
   "argocd": {
     "managerFilePatterns": [
-      "argocd/templates/*.yaml"
+      "argocd/root/templates/*.yaml"
     ]
   },
   "kubernetes": {
     "managerFilePatterns": [
-      "argocd/**/templates/*.yaml"
+      "argocd/charts/*/templates/*.yaml"
     ]
   },
   "lockFileMaintenance": {
@@ -74,7 +74,7 @@
     {
       "customType": "regex",
       "managerFilePatterns": [
-        "terraform/modules/argocd/values/argocd.yaml.tftpl"
+        "terraform/layers/02-bootstrap/values/argocd-cleanup.yaml.tftpl"
       ],
       "matchStrings": [
         "image:\\s*registry\\.k8s\\.io/kubectl:(?<currentValue>v[\\d.]+)"

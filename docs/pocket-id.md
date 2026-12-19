@@ -184,4 +184,4 @@ Keep a working local Argo CD admin session during upgrades and recovery.
 
 ## Hostname changes
 
-Choose the relying party hostname before registering passkeys. The [hostname file](../argocd/pocket-host.txt) supplies the route, application URL, WAF rule, probes and identity endpoint. Keep it covered by the Gateway listener, DNS filters and certificate. A hostname change requires a migration plan for passkeys and the old WAF rule.
+Choose the relying party hostname before registering passkeys. The [hostname file](../argocd/charts/pocket-id/pocket-host.txt) supplies the route, application URL, WAF rule, probes and identity endpoint. Keep it covered by the Gateway listener, DNS filters and certificate. A hostname change requires a migration plan for passkeys and the old WAF rule.

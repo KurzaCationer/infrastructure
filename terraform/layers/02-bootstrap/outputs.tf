@@ -1,6 +1,6 @@
 output "argocd_url" {
   description = "Private HTTPS URL, reachable from authorized tailnet devices after service approval."
-  value       = module.argocd.url
+  value       = local.argocd_url
 }
 
 output "pocket_id" {

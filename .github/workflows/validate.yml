@@ -39,19 +39,8 @@ jobs:
       - name: Verify the image bundle and simulate daemon upgrades
         if: matrix.name == 'cluster'
         run: |
-          terraform -chdir=terraform/modules/tailscale-node-upgrade fmt -check -recursive
-          terraform -chdir=terraform/modules/tailscale-node-upgrade init -backend=false -input=false
-          terraform -chdir=terraform/modules/tailscale-node-upgrade validate
-          terraform -chdir=terraform/modules/tailscale-node-upgrade test
           bash images/build.sh verify
-          bash terraform/modules/tailscale-node-upgrade/tests/update-tailscale.sh
-      - name: Validate platform modules
-        if: matrix.name == 'bootstrap'
-        run: |
-          terraform -chdir=terraform/modules/argocd fmt -check -recursive
-          terraform -chdir=terraform/modules/argocd init -backend=false -input=false
-          terraform -chdir=terraform/modules/argocd validate
-          terraform -chdir=terraform/modules/argocd test
+          bash terraform/layers/01-cluster/tests/update-tailscale.sh
 
   manifests:
     env:

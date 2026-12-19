@@ -124,7 +124,7 @@ authenticated. Store the Tailscale operator OAuth client ID and
 secret as separate records. Create an identity project for generated secrets.
 Store a dedicated Cloudflare WAF token in Bitwarden with Zone Read and Zone
 WAF Edit limited to the zone serving Pocket ID. Actions resolves the zone
-from [the Pocket ID hostname](../argocd/pocket-host.txt) and the zones visible to this token.
+from [the Pocket ID hostname](../argocd/charts/pocket-id/pocket-host.txt) and the zones visible to this token.
 
 | Machine account token | Required access |
 | --- | --- |
@@ -146,7 +146,6 @@ Configure repository Actions secrets and variables:
 | Variable | `BWS_ORGANIZATION_ID` | Organization UUID |
 | Variable | `BWS_IDENTITY_PROJECT_ID` | Identity project UUID |
 | Variable | `BWS_SECRET_IDS` | Cluster credential and WAF token UUIDs, JSON below |
-| Variable | `BWS_OPERATOR_SECRET_IDS` | OAuth credential UUIDs; JSON below |
 | Variable | `BWS_OPERATOR_ACCESS_TOKEN_REVISION` | Positive integer; increment on rotation; default `1` |
 | Variable | `TS_MAGICDNS_DOMAIN` | Tailnet domain, e.g. `example-tailnet.ts.net` |
 | Variable | `TS_CLIENT_ID` | Runner federation client ID |
@@ -167,17 +166,8 @@ Configure repository Actions secrets and variables:
 }
 ```
 
-`BWS_OPERATOR_SECRET_IDS`
-
-```json
-{
-  "client_id": "CLIENT_ID_SECRET_UUID",
-  "client_secret": "CLIENT_SECRET_SECRET_UUID"
-}
-```
-
 For Bitwarden EU, use `https://api.bitwarden.eu` and
-`https://identity.bitwarden.eu`.
+`https://identity.bitwarden.eu` (and update `argocd/root/templates/bitwarden-operator.yaml`).
 
 ## Deployment
 

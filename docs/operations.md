@@ -37,7 +37,7 @@ If the terminal or workflow was interrupted, first inspect the Actions run and t
 
 ## Application ingress
 
-Use Cloudflare Full (strict), Universal SSL and proxied DNS. Give each DNS token Zone Read and DNS Edit only for its zones. Keep the WAF token separate. The [zone configuration](../argocd/platform/ingress/values.yaml) lists both Bitwarden references. The shared Gateway allows routes only from namespaces carrying the corresponding public-ingress label.
+Use Cloudflare Full (strict), Universal SSL and proxied DNS. Give each DNS token Zone Read and DNS Edit only for its zones. Keep the WAF token separate. The [zone configuration](../argocd/charts/public-ingress/values.yaml) lists both Bitwarden references. The shared Gateway allows routes only from namespaces carrying the corresponding public-ingress label.
 
 | Zones | ExternalDNS namespace | TXT owner | Route label set to true |
 | --- | --- | --- | --- |

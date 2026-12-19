@@ -75,11 +75,34 @@ def bootstrap_state():
     raise ValueError("Missing fresh_credentials mock state")
 
 
+def lint(chart, *options):
+    command = ("helm", "lint", chart, *options)
+    print("Linting", *command, flush=True)
+    result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if result.returncode:
+        raise ValueError(result.stdout.strip())
+
+
+def check_chart_layout():
+    root = Path("argocd").resolve()
+    chart_dirs = sorted(path.parent.resolve() for path in root.rglob("Chart.yaml"))
+    require(bool(chart_dirs), "Expected local Helm charts under argocd/")
+    for chart_dir in chart_dirs:
+        metadata = yaml.safe_load((chart_dir / "Chart.yaml").read_text(encoding="utf-8"))
+        require(metadata.get("name") == chart_dir.name,
+                f"Chart name {metadata.get('name')!r} must match directory {chart_dir.name!r}")
+        for other in chart_dirs:
+            if other != chart_dir:
+                require(not other.is_relative_to(chart_dir),
+                        f"Chart {other} must not be nested inside chart {chart_dir}")
+
+
 def render_release(release):
     # Pass each values document to Helm in provider order, including yamlencode overrides.
     with tempfile.TemporaryDirectory() as directory:
         chart = release["chart"]
         options = []
+        lint_options = []
         if release.get("repository"):
             require(re.fullmatch(r"\d+\.\d+\.\d+", release["version"]), "Expected a pinned chart")
             options.extend(["--repo", release["repository"], "--version", release["version"]])
@@ -89,6 +112,9 @@ def render_release(release):
             path = Path(directory) / f"{index}.yaml"
             path.write_text(values, encoding="utf-8")
             options.extend(["--values", str(path)])
+            lint_options.extend(["--values", str(path)])
+        if not release.get("repository"):
+            lint(chart, *lint_options)
         return render("helm", "template", release["name"], chart,
                       "--namespace", release["namespace"], *options)
 
@@ -214,7 +240,9 @@ def check_argocd_self_managed(apps, argo, expected_url):
     require("oidc.config" not in cm, "oidc.config must remain owned by terraform-identity")
     require(one(argo, "ConfigMap", "argocd-rbac-cm")["data"]["policy.csv"].strip() == "g, argocd-admins, role:admin",
             "Self-managed Argo CD RBAC admin group missing")
-    require(not any(o["kind"] in {"ProxyGroup", "Ingress", "Job"} for o in argo),
+    require(not any(o["kind"] in {"ProxyGroup", "Ingress"}
+                    or (o["kind"] == "Job" and o["metadata"]["name"] == "argocd-tailscale-cleanup")
+                    for o in argo),
             "Bootstrap extraObjects must remain owned by Terraform helm_release")
 
 
@@ -237,8 +265,12 @@ def check_tailscale_operator(apps, ts_chart, ts_platform):
     require(bool(app["spec"]["syncPolicy"].get("retry")),
             "Tailscale operator Application must configure sync retries for BitwardenSecret CRD startup")
     one(ts_chart, "Deployment", "operator")
+    oauth_secret = one(ts_platform, "BitwardenSecret", "tailscale-operator-oauth")
+    require(oauth_secret["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"] == "-1",
+            "Tailscale OAuth BitwardenSecret must sync before the operator starts")
     oauth = mappings(ts_platform, "tailscale", "operator-oauth")
-    require(oauth == {"client_id": str(UUID(int=2)), "client_secret": str(UUID(int=3))}, "OAuth keys")
+    require(set(oauth) == {"client_id", "client_secret"} and len({UUID(v) for v in oauth.values()}) == 2,
+            "Tailscale OAuth requires two distinct Bitwarden secret UUIDs")
     proxy_group = one(ts_platform, "ProxyGroup", "argocd-ingress")
     require(proxy_group["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"] == "1"
             and proxy_group["spec"]["tags"] == ["tag:kurza-k8s-proxy"],
@@ -254,10 +286,13 @@ def check_tailscale_operator(apps, ts_chart, ts_platform):
 
 
 def main():
+    check_chart_layout()
     releases, outputs = bootstrap_state()
     argo = render_release(releases["argocd"])
     require(one(argo, "ConfigMap", "argocd-cm")["data"]["url"] == outputs["argocd_url"]["value"],
             "Argo CD URL override missing")
+    require(one(argo, "ConfigMap", "argocd-rbac-cm")["data"]["policy.csv"].strip() == "g, argocd-admins, role:admin",
+            "Bootstrap Argo CD RBAC admin group missing")
     one(argo, "Job", "argocd-tailscale-cleanup")
     require(not any(o["kind"] in {"ProxyGroup", "Ingress"} for o in argo),
             "Argo CD bootstrap must not create Tailscale ProxyGroup or Ingress")

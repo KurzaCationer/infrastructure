@@ -29,9 +29,6 @@ spec:
         configs:
           cm:
             url: {{ required "Missing Argo CD URL" .Values.argocdUrl | quote }}
-          rbac:
-            policy.csv: |
-              g, {{ required "Missing Argo CD admin group" .Values.argocdAdminGroup }}, role:admin
   - repoURL: https://github.com/KurzaCationer/infrastructure.git
     targetRevision: main
     ref: values

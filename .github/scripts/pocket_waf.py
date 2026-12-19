@@ -25,7 +25,7 @@ PVC = ["kubectl", "-n", "pocket-id", "--request-timeout=30s"]
 
 @cache
 def hostname():
-    path = Path(__file__).resolve().parents[2] / "argocd/pocket-host.txt"
+    path = Path(__file__).resolve().parents[2] / "argocd/charts/pocket-id/pocket-host.txt"
     host = path.read_text(encoding="ascii").strip()
     if not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", host):
         raise ValueError("Invalid Pocket ID host")

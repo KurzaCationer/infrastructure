@@ -15,7 +15,7 @@ on:
       - 'terraform/**'
       - '!terraform/**/tests/**'
       - '!terraform/**/*.md'
-      - 'argocd/pocket-host.txt'
+      - 'argocd/charts/pocket-id/pocket-host.txt'
       - 'scripts/pocket.py'
       - '.github/actions/**'
       - '.github/scripts/**'
@@ -48,10 +48,7 @@ jobs:
       TF_VAR_tailscale_magicdns_domain: ${{ vars.TS_MAGICDNS_DOMAIN }}
       TF_VAR_bitwarden_secret_ids: ${{ vars.BWS_SECRET_IDS }}
       TF_VAR_bitwarden_organization_id: ${{ vars.BWS_ORGANIZATION_ID }}
-      TF_VAR_bitwarden_api_url: ${{ vars.BWS_API_URL || 'https://api.bitwarden.com' }}
-      TF_VAR_bitwarden_identity_url: ${{ vars.BWS_IDENTITY_API_URL || 'https://identity.bitwarden.com' }}
       TF_VAR_bitwarden_identity_project_id: ${{ vars.BWS_IDENTITY_PROJECT_ID }}
-      TF_VAR_tailscale_operator_secret_ids: ${{ vars.BWS_OPERATOR_SECRET_IDS }}
       TF_VAR_bitwarden_operator_access_token_revision: ${{ vars.BWS_OPERATOR_ACCESS_TOKEN_REVISION || '1' }}
     outputs:
       revision: ${{ steps.source.outputs.commit }}

@@ -13,7 +13,7 @@ spec:
     namespace: public-ingress
     sectionName: kurza-nl-https
   hostnames:
-  - {{ required "Missing host" .Values.host }}
+  - {{ include "pocket-id.host" . }}
   rules:
   - matches:
     - path:

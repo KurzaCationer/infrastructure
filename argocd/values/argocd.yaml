@@ -1,5 +1,5 @@
-# Self-managed Argo CD configuration.
-# Must stay aligned with the bootstrap values in terraform/modules/argocd/values/argocd.yaml.tftpl.
+# Shared Argo CD configuration used by both Terraform initial bootstrap and
+# GitOps self-management (argocd/root/templates/argocd.yaml).
 # Do NOT declare configs.cm["oidc.config"] here (owned by terraform-identity via SSA).
 # Do NOT declare extraObjects here (bootstrap owns the pre-delete cleanup Job; tailscale-operator owns the Tailscale Ingress and ProxyGroup).
 fullnameOverride: argocd
@@ -32,6 +32,8 @@ configs:
   rbac:
     policy.default: ""
     scopes: '[groups]'
+    policy.csv: |
+      g, argocd-admins, role:admin
 
 server:
   replicas: 1

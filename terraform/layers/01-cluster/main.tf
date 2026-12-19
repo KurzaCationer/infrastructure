@@ -84,11 +84,3 @@ module "cluster" {
   create_kubeconfig                = false
   create_kustomization             = false
 }
-
-module "tailscale_upgrade" {
-  source = "../../modules/tailscale-node-upgrade"
-
-  nodes             = local.tailscale_nodes
-  tailscale_version = local.tailscale_node_version
-  ssh_private_key   = data.bitwarden-secrets_secret.ssh_private_key.value
-}

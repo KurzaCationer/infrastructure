@@ -1,7 +1,6 @@
 locals {
   uuid_pattern            = "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
   magicdns_domain_pattern = "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.ts\\.net$"
-  https_url_pattern       = "^https://[a-zA-Z0-9.-]+(:[0-9]+)?(/[^\\s]*)?$"
 }
 
 variable "state_bucket" {
@@ -74,46 +73,5 @@ variable "bitwarden_operator_access_token_revision" {
   validation {
     condition     = var.bitwarden_operator_access_token_revision != null && var.bitwarden_operator_access_token_revision >= 1 && floor(var.bitwarden_operator_access_token_revision) == var.bitwarden_operator_access_token_revision
     error_message = "The token revision must be a positive integer."
-  }
-}
-
-variable "bitwarden_api_url" {
-  description = "Bitwarden API endpoint (US, EU, or self-hosted)."
-  type        = string
-  default     = "https://api.bitwarden.com"
-
-  validation {
-    condition     = var.bitwarden_api_url != null && can(regex(local.https_url_pattern, var.bitwarden_api_url))
-    error_message = "Provide an HTTPS Bitwarden API URL."
-  }
-}
-
-variable "bitwarden_identity_url" {
-  description = "Bitwarden identity endpoint matching the API endpoint."
-  type        = string
-  default     = "https://identity.bitwarden.com"
-
-  validation {
-    condition     = var.bitwarden_identity_url != null && can(regex(local.https_url_pattern, var.bitwarden_identity_url))
-    error_message = "Provide an HTTPS Bitwarden identity URL."
-  }
-}
-
-variable "tailscale_operator_secret_ids" {
-  description = "Bitwarden secret UUIDs for the operator OAuth client ID and secret; never their values."
-  type = object({
-    client_id     = string
-    client_secret = string
-  })
-
-  validation {
-    condition = var.tailscale_operator_secret_ids == null ? false : alltrue([
-      for id in values(var.tailscale_operator_secret_ids) : id != null && can(regex(local.uuid_pattern, id))
-    ])
-    # Report only field names, even if a credential was pasted instead of its UUID.
-    error_message = var.tailscale_operator_secret_ids == null ? "Provide Bitwarden UUIDs for both OAuth credential secrets." : format(
-      "Provide Bitwarden secret UUIDs for %s.",
-      join(", ", [for name, id in var.tailscale_operator_secret_ids : name if !(id != null && can(regex(local.uuid_pattern, id)))])
-    )
   }
 }

@@ -11,13 +11,8 @@ for layer in terraform/layers/*; do
   terraform -chdir="$layer" validate
   terraform -chdir="$layer" test
 done
-for module in terraform/modules/*; do
-  terraform -chdir="$module" init -backend=false -input=false
-  terraform -chdir="$module" validate
-  terraform -chdir="$module" test
-done
 bash images/build.sh verify
-bash terraform/modules/tailscale-node-upgrade/tests/update-tailscale.sh
+bash terraform/layers/01-cluster/tests/update-tailscale.sh
 python3 tests/check_manifests.py
 ```
 
@@ -62,13 +57,9 @@ Set these environment variables.
 - `TF_VAR_state_bucket` and `TF_VAR_aws_region`.
 - `TF_VAR_tailscale_magicdns_domain`.
 - `TF_VAR_bitwarden_organization_id`.
-- `TF_VAR_tailscale_operator_secret_ids`: the `BWS_OPERATOR_SECRET_IDS` JSON.
 - `TF_VAR_bitwarden_identity_project_id`.
 - `TF_VAR_bitwarden_operator_access_token`.
 - `TF_VAR_bitwarden_operator_access_token_revision`: increment on token rotation.
-
-For EU/self-hosted Bitwarden, also set `TF_VAR_bitwarden_api_url` and
-`TF_VAR_bitwarden_identity_url`.
 
 Keep the operator token available during both plan and apply, including destroy.
 AWS credentials must also read cluster state.

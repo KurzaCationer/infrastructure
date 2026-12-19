@@ -48,7 +48,6 @@ runs:
           : "${TF_VAR_tailscale_magicdns_domain:?Set TS_MAGICDNS_DOMAIN}"
           : "${TF_VAR_bitwarden_organization_id:?Set BWS_ORGANIZATION_ID}"
           : "${TF_VAR_bitwarden_identity_project_id:?Set BWS_IDENTITY_PROJECT_ID}"
-          : "${TF_VAR_tailscale_operator_secret_ids:?Set BWS_OPERATOR_SECRET_IDS}"
           : "${TF_VAR_bitwarden_secret_ids:?Set BWS_SECRET_IDS}"
         fi
         layers=(01-cluster 02-bootstrap 03-identity)

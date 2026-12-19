@@ -5,16 +5,16 @@ locals {
 
 # cloud-init only installs on first boot. Keep node IDs stable across upgrades.
 resource "terraform_data" "tailscale_version" {
-  for_each = var.nodes
+  for_each = local.tailscale_nodes
 
-  triggers_replace = [each.value.id, var.tailscale_version, local.tailscale_update_sha256]
+  triggers_replace = [each.value.id, local.tailscale_node_version, local.tailscale_update_sha256]
 
   connection {
     type        = "ssh"
-    user        = var.ssh_user
+    user        = "root"
     host        = each.value.host
-    private_key = var.ssh_private_key
-    timeout     = var.ssh_timeout
+    private_key = data.bitwarden-secrets_secret.ssh_private_key.value
+    timeout     = "5m"
   }
 
   # The transient service survives a lost SSH connection during the restart.
@@ -26,13 +26,13 @@ resource "terraform_data" "tailscale_version" {
       cat > "$script" <<'SCRIPT'
       ${local.tailscale_update}
       SCRIPT
-      systemd-run --wait --collect /bin/bash "$script" '${var.tailscale_version}'
+      systemd-run --wait --collect /bin/bash "$script" '${local.tailscale_node_version}'
     EOT
     ]
   }
 
   # Open a fresh connection through the upgraded daemon.
   provisioner "remote-exec" {
-    inline = ["tailscale ip -4 && test \"$(tailscale version | head -1)\" = '${var.tailscale_version}'"]
+    inline = ["tailscale ip -4 && test \"$(tailscale version | head -1)\" = '${local.tailscale_node_version}'"]
   }
 }
