@@ -15,15 +15,11 @@ import base64
 import contextlib
 import datetime as dt
 import getpass
-import hashlib
 import json
 import os
-import platform
 import secrets
 import shutil
-import signal
 import socket
-import sqlite3
 import subprocess
 import sys
 import tarfile
@@ -34,215 +30,19 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-NAMESPACE = "pocket-id"
-DEPLOYMENT = "pocket-id"
+from pocket import (
+    APPROVAL_ANNOTATION, approved,
+    MaintenanceError as RestoreError, DEFAULT_REPOSITORY, dispatch_and_watch_enrollment, maintenance,
+    BITWARDEN_SECRET_NAME,
+    DEFAULT_HELPER_IMAGE, DEFAULT_REQUEST_TIMEOUT, DEFAULT_ROLLOUT_TIMEOUT,
+    DEPLOYMENT, FORMAT_VERSION, K8S_SECRET_NAME, NAMESPACE, PVC_NAME,
+    Kubectl, banner, helper_pod_manifest, inspect_sqlite_databases,
+    quiesce_pocket_id, require_tools, resolve_kubeconfig, safe_extract_tar,
+    set_restrictive_permissions, sha256_bytes, sha256_file,
+)
+
 SERVICE = "pocket-id"
 SERVICE_PORT = 1411
-PVC_NAME = "pocket-id-data"
-BITWARDEN_SECRET_NAME = "pocket-id"
-K8S_SECRET_NAME = "pocket-id"
-ARGOCD_NAMESPACE = "argocd"
-ARGOCD_ROOT_APP = "infrastructure"
-ARGOCD_POCKET_APP = "pocket-id"
-APPROVAL_ANNOTATION = "infrastructure.kurza.nl/enrolled-uid"
-ENROLLMENT_WORKFLOW = "pocket-id-enrollment.yml"
-DEFAULT_REPOSITORY = "KurzaCationer/infrastructure"
-DEFAULT_HELPER_IMAGE = "busybox:1.37.0"
-DEFAULT_REQUEST_TIMEOUT = "30s"
-DEFAULT_ROLLOUT_TIMEOUT = "300s"
-FORMAT_VERSION = 1
-SQLITE_HEADER = b"SQLite format 3\x00"
-
-
-class RestoreError(RuntimeError):
-    """Raised when a restore step fails safely."""
-
-
-def banner(title: str, *lines: str) -> None:
-    bar = "=" * 74
-    print(f"\n{bar}", flush=True)
-    print(title, flush=True)
-    for line in lines:
-        print(line, flush=True)
-    print(f"{bar}\n", flush=True)
-
-
-def sha256_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def set_restrictive_permissions(path: Path, is_dir: bool = False) -> None:
-    if platform.system() != "Windows":
-        os.chmod(path, 0o700 if is_dir else 0o600)
-
-
-def require_tools(*tools: str) -> None:
-    missing = [tool for tool in tools if shutil.which(tool) is None]
-    if missing:
-        raise RestoreError(f"Required command(s) not found on PATH: {', '.join(missing)}")
-
-
-def resolve_kubeconfig(explicit: str | None, repo_root: Path) -> Path:
-    raw = explicit or os.environ.get("KUBECONFIG") or os.environ.get("KUBECONFIG_PATH")
-    path = Path(raw).expanduser() if raw else Path.home() / ".kube" / "kurza-infrastructure.yaml"
-    if path.is_file() and path.stat().st_size > 0:
-        return path
-
-    if explicit or os.environ.get("KUBECONFIG"):
-        raise RestoreError(f"Kubeconfig does not exist or is empty: {path}")
-
-    print(f"Kubeconfig not found at {path}; fetching via scripts/get-kubeconfig...", flush=True)
-    env = os.environ.copy()
-    env["KUBECONFIG_PATH"] = str(path)
-    if platform.system() == "Windows":
-        helper = repo_root / "scripts" / "get-kubeconfig.bat"
-        cmd = ["cmd.exe", "/c", str(helper)]
-    else:
-        helper = repo_root / "scripts" / "get-kubeconfig.sh"
-        cmd = ["bash", str(helper)]
-    result = subprocess.run(cmd, env=env, check=False)
-    if result.returncode != 0 or not path.is_file() or path.stat().st_size == 0:
-        raise RestoreError(f"Failed to retrieve kubeconfig at {path}")
-    return path
-
-
-class Kubectl:
-    def __init__(self, kubeconfig: Path, request_timeout: str = DEFAULT_REQUEST_TIMEOUT):
-        self.kubeconfig = kubeconfig
-        self.request_timeout = request_timeout
-
-    def base_cmd(self) -> list[str]:
-        return [
-            "kubectl",
-            f"--kubeconfig={self.kubeconfig}",
-            f"--request-timeout={self.request_timeout}",
-        ]
-
-    def run(
-        self,
-        *args: str,
-        input_bytes: bytes | None = None,
-        check: bool = True,
-        capture_output: bool = True,
-    ) -> subprocess.CompletedProcess[bytes]:
-        result = subprocess.run(
-            [*self.base_cmd(), *args],
-            input=input_bytes,
-            capture_output=capture_output,
-            check=False,
-        )
-        if check and result.returncode != 0:
-            stderr = result.stderr.decode("utf-8", errors="replace").strip() if result.stderr else ""
-            raise RestoreError(f"kubectl {' '.join(args)} failed (exit {result.returncode}): {stderr}")
-        return result
-
-    def json(self, *args: str, allow_not_found: bool = False) -> dict[str, Any] | None:
-        cmd_args = [*args, "-o", "json"]
-        if allow_not_found:
-            cmd_args.append("--ignore-not-found")
-        result = self.run(*cmd_args)
-        raw = result.stdout.strip()
-        if not raw:
-            return None
-        return json.loads(raw.decode("utf-8"))
-
-    def patch_merge(self, namespace: str, resource: str, patch_obj: dict[str, Any]) -> None:
-        self.run(
-            "-n",
-            namespace,
-            "patch",
-            resource,
-            "--type=merge",
-            "-p",
-            json.dumps(patch_obj),
-        )
-
-
-def safe_extract_tar(archive_path: Path, dest_dir: Path) -> int:
-    dest_resolved = dest_dir.resolve()
-    file_count = 0
-    with tarfile.open(archive_path, "r:gz") as tar:
-        members = tar.getmembers()
-        for member in members:
-            member_path = (dest_resolved / member.name).resolve()
-            if member_path != dest_resolved and dest_resolved not in member_path.parents:
-                raise RestoreError(f"Unsafe path in archive: {member.name}")
-            if member.isdev() or member.isfifo():
-                raise RestoreError(f"Unsupported special file in archive: {member.name}")
-            if member.issym() or member.islnk():
-                link_base = member_path.parent if member.issym() else dest_resolved
-                link_target = (link_base / member.linkname).resolve()
-                if link_target != dest_resolved and dest_resolved not in link_target.parents:
-                    raise RestoreError(f"Unsafe link target in archive: {member.name} -> {member.linkname}")
-            if member.isfile():
-                file_count += 1
-        if sys.version_info >= (3, 12):
-            tar.extractall(dest_resolved, filter="data")
-        else:
-            tar.extractall(dest_resolved)
-    return file_count
-
-
-def is_sqlite_file(path: Path) -> bool:
-    if not path.is_file() or path.stat().st_size < len(SQLITE_HEADER):
-        return False
-    with path.open("rb") as handle:
-        return handle.read(len(SQLITE_HEADER)) == SQLITE_HEADER
-
-
-def inspect_sqlite_databases(extracted_dir: Path) -> list[dict[str, Any]]:
-    databases: list[dict[str, Any]] = []
-    for file_path in sorted(extracted_dir.rglob("*")):
-        if not is_sqlite_file(file_path):
-            continue
-        rel_path = file_path.relative_to(extracted_dir).as_posix()
-        uri = file_path.resolve().as_uri() + "?mode=ro"
-        try:
-            with contextlib.closing(sqlite3.connect(uri, uri=True)) as conn:
-                rows = conn.execute("PRAGMA integrity_check;").fetchall()
-                if rows != [("ok",)]:
-                    raise RestoreError(f"SQLite integrity_check failed for {rel_path}: {rows}")
-                tables = {
-                    row[0]
-                    for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table';").fetchall()
-                }
-                user_count: int | None = None
-                argocd_group_id: str | None = None
-                if "users" in tables:
-                    user_count = int(conn.execute("SELECT COUNT(*) FROM users;").fetchone()[0])
-                if "user_groups" in tables:
-                    row = conn.execute(
-                        "SELECT id FROM user_groups WHERE name = ? LIMIT 1;",
-                        ("argocd-admins",),
-                    ).fetchone()
-                    if row:
-                        argocd_group_id = str(row[0])
-        except sqlite3.Error as exc:
-            raise RestoreError(f"SQLite inspection failed for {rel_path}: {exc}") from exc
-
-        entry: dict[str, Any] = {
-            "path": rel_path,
-            "size_bytes": file_path.stat().st_size,
-            "sha256": sha256_file(file_path),
-            "integrity": "ok",
-        }
-        if user_count is not None:
-            entry["user_count"] = user_count
-        if argocd_group_id is not None:
-            entry["argocd_admins_group_id"] = argocd_group_id
-        databases.append(entry)
-
-    if not databases:
-        raise RestoreError("No SQLite database found inside backup data.tar.gz.")
-    return databases
 
 
 def decrypt_and_validate_backup(
@@ -336,18 +136,6 @@ def read_k8s_secret_value(secret_obj: dict[str, Any], key: str) -> str | None:
     return base64.b64decode(raw_b64).decode("utf-8")
 
 
-def is_pvc_approved(pvc: dict[str, Any]) -> bool:
-    metadata = pvc.get("metadata", {})
-    uid = metadata.get("uid")
-    annotations = metadata.get("annotations") or {}
-    return (
-        bool(uid)
-        and not metadata.get("deletionTimestamp")
-        and pvc.get("status", {}).get("phase") == "Bound"
-        and annotations.get(APPROVAL_ANNOTATION) == uid
-    )
-
-
 def get_cluster_state(k: Kubectl) -> dict[str, Any]:
     server_proc = k.run("config", "view", "--minify", "-o", "jsonpath={.clusters[0].cluster.server}")
     api_server = server_proc.stdout.decode("utf-8").strip()
@@ -404,53 +192,6 @@ def gh_variable_get(repo: str, name: str, required: bool = True) -> str | None:
     if required:
         raise RestoreError(f"Could not read GitHub repository variable '{name}' (or set {name} in environment).")
     return None
-
-
-def dispatch_and_watch_enrollment(repo: str, action: str, claim_uid: str) -> None:
-    require_tools("gh")
-    request_id = secrets.token_hex(12)
-    title = f"Pocket ID {action} {request_id}"
-    list_cmd = [
-        "gh", "run", "list", "--repo", repo, "--workflow", ENROLLMENT_WORKFLOW,
-        "--event", "workflow_dispatch", "--branch", "main",
-        "--json", "databaseId,displayTitle,url",
-    ]
-    run_cmd = [
-        "gh", "workflow", "run", ENROLLMENT_WORKFLOW, "--repo", repo, "--ref", "main",
-        "-f", f"action={action}", "-f", f"claim_uid={claim_uid}", "-f", f"request_id={request_id}",
-    ]
-    print(f"Dispatching GitHub Actions workflow {ENROLLMENT_WORKFLOW} (action={action})...", flush=True)
-    proc = subprocess.run(run_cmd, capture_output=True, text=True, check=False)
-    if proc.returncode != 0:
-        raise RestoreError(f"Failed to dispatch {ENROLLMENT_WORKFLOW} ({action}): {proc.stderr.strip()}")
-
-    run_id: int | None = None
-    run_url = ""
-    deadline = time.monotonic() + 90
-    while time.monotonic() < deadline:
-        poll = subprocess.run(list_cmd, capture_output=True, text=True, check=False)
-        if poll.returncode == 0 and poll.stdout.strip():
-            for item in json.loads(poll.stdout):
-                if item["displayTitle"] == title:
-                    run_id = int(item["databaseId"])
-                    run_url = item.get("url", "")
-                    break
-        if run_id is not None:
-            break
-        time.sleep(2)
-
-    if run_id is None:
-        raise RestoreError(f"Timed out waiting for dispatched {ENROLLMENT_WORKFLOW} ({action}) run to appear.")
-
-    print(f"Watching workflow run {run_id} ({run_url})...", flush=True)
-    watch = subprocess.run(
-        ["gh", "run", "watch", str(run_id), "--repo", repo, "--exit-status"],
-        check=False,
-    )
-    if watch.returncode != 0:
-        raise RestoreError(
-            f"Workflow {ENROLLMENT_WORKFLOW} (action={action}) failed. Inspect logs: {run_url}"
-        )
 
 
 def bws_server_args(repo: str, work_dir: Path) -> list[str]:
@@ -584,198 +325,6 @@ def reconcile_encryption_key(
     )
 
 
-def wait_for_zero_pocket_pods(k: Kubectl, timeout_seconds: int = 180) -> None:
-    deadline = time.monotonic() + timeout_seconds
-    while time.monotonic() < deadline:
-        pods = k.json("-n", NAMESPACE, "get", "pods", "-l", f"app={DEPLOYMENT}")
-        items = pods.get("items", []) if pods else []
-        if not items:
-            return
-        time.sleep(2)
-    raise RestoreError("Timed out waiting for Pocket ID pods to terminate.")
-
-
-def get_argocd_automated_sync(k: Kubectl, app_name: str) -> tuple[bool, Any]:
-    app = k.json("-n", ARGOCD_NAMESPACE, "get", "application", app_name, allow_not_found=True)
-    if not app:
-        return False, None
-    automated = app.get("spec", {}).get("syncPolicy", {}).get("automated")
-    return True, automated
-
-
-def set_argocd_automated_sync(k: Kubectl, app_name: str, automated: Any) -> None:
-    k.patch_merge(
-        ARGOCD_NAMESPACE,
-        f"application/{app_name}",
-        {"spec": {"syncPolicy": {"automated": automated}}},
-    )
-
-
-class RestoreProgress:
-    safe_to_resume = True
-
-
-@contextlib.contextmanager
-def quiesce_pocket_id(k: Kubectl, rollout_timeout: str = DEFAULT_ROLLOUT_TIMEOUT):
-    root_exists, root_auto = get_argocd_automated_sync(k, ARGOCD_ROOT_APP)
-    app_exists, app_auto = get_argocd_automated_sync(k, ARGOCD_POCKET_APP)
-    deploy = k.json("-n", NAMESPACE, "get", "deployment", DEPLOYMENT)
-    if not deploy:
-        raise RestoreError(f"Deployment {NAMESPACE}/{DEPLOYMENT} not found.")
-    original_replicas = deploy.get("spec", {}).get("replicas", 1)
-    target_replicas = original_replicas if isinstance(original_replicas, int) and original_replicas > 0 else 1
-
-    progress = RestoreProgress()
-    paused_root = False
-    paused_app = False
-    scaled_down = False
-    interrupted = False
-    previous_handlers: dict[int, Any] = {}
-
-    def handle_signal(signum: int, _frame: Any) -> None:
-        nonlocal interrupted
-        interrupted = True
-        raise KeyboardInterrupt(f"Interrupted by signal {signum}")
-
-    for sig_name in ("SIGINT", "SIGTERM"):
-        sig = getattr(signal, sig_name, None)
-        if sig is not None:
-            previous_handlers[sig] = signal.getsignal(sig)
-            signal.signal(sig, handle_signal)
-
-    try:
-        if root_exists and root_auto is not None:
-            print(f"Pausing Argo CD automated sync on {ARGOCD_NAMESPACE}/{ARGOCD_ROOT_APP}...", flush=True)
-            set_argocd_automated_sync(k, ARGOCD_ROOT_APP, None)
-            paused_root = True
-
-        if app_exists and app_auto is not None:
-            print(f"Pausing Argo CD automated sync on {ARGOCD_NAMESPACE}/{ARGOCD_POCKET_APP}...", flush=True)
-            set_argocd_automated_sync(k, ARGOCD_POCKET_APP, None)
-            paused_app = True
-
-        print(f"Scaling {NAMESPACE}/deployment/{DEPLOYMENT} to 0 before restoring /app/data...", flush=True)
-        k.run("-n", NAMESPACE, "scale", f"deployment/{DEPLOYMENT}", "--replicas=0")
-        scaled_down = True
-        wait_for_zero_pocket_pods(k)
-        print("Pocket ID stopped cleanly.", flush=True)
-
-        yield progress
-    finally:
-        if not progress.safe_to_resume:
-            for sig, prev in previous_handlers.items():
-                signal.signal(sig, prev)
-            raise RestoreError(
-                "Could not confirm a consistent volume and key. Pocket ID remains stopped "
-                "with automated sync paused. Check the restore workspace before resuming."
-            )
-        resume_errors: list[str] = []
-
-        if scaled_down:
-            try:
-                print(
-                    f"Resuming {NAMESPACE}/deployment/{DEPLOYMENT} (replicas={target_replicas})...",
-                    flush=True,
-                )
-                k.run("-n", NAMESPACE, "scale", f"deployment/{DEPLOYMENT}", f"--replicas={target_replicas}")
-            except Exception as exc:  # noqa: BLE001
-                resume_errors.append(f"scale deployment back up: {exc}")
-
-        if paused_app:
-            try:
-                print(f"Re-enabling Argo CD automated sync on {ARGOCD_NAMESPACE}/{ARGOCD_POCKET_APP}...", flush=True)
-                set_argocd_automated_sync(k, ARGOCD_POCKET_APP, app_auto)
-            except Exception as exc:  # noqa: BLE001
-                resume_errors.append(f"re-enable {ARGOCD_POCKET_APP} auto-sync: {exc}")
-
-        if paused_root:
-            try:
-                print(f"Re-enabling Argo CD automated sync on {ARGOCD_NAMESPACE}/{ARGOCD_ROOT_APP}...", flush=True)
-                set_argocd_automated_sync(k, ARGOCD_ROOT_APP, root_auto)
-            except Exception as exc:  # noqa: BLE001
-                resume_errors.append(f"re-enable {ARGOCD_ROOT_APP} auto-sync: {exc}")
-
-        if scaled_down and not resume_errors:
-            try:
-                print("Waiting for Pocket ID rollout to become healthy...", flush=True)
-                k.run(
-                    "-n",
-                    NAMESPACE,
-                    "rollout",
-                    "status",
-                    f"deployment/{DEPLOYMENT}",
-                    f"--timeout={rollout_timeout}",
-                )
-                print("Running Pocket ID healthcheck...", flush=True)
-                k.run("-n", NAMESPACE, "exec", f"deploy/{DEPLOYMENT}", "--", "/app/pocket-id", "healthcheck")
-                print("Pocket ID is back online and healthy.", flush=True)
-            except Exception as exc:  # noqa: BLE001
-                resume_errors.append(f"verify restored Pocket ID health: {exc}")
-
-        for sig, prev in previous_handlers.items():
-            signal.signal(sig, prev)
-
-        if resume_errors:
-            print(
-                "WARNING: Errors while resuming Pocket ID / Argo CD:\n  - "
-                + "\n  - ".join(resume_errors),
-                file=sys.stderr,
-                flush=True,
-            )
-            if not interrupted:
-                raise RestoreError("Failed to cleanly resume service: " + "; ".join(resume_errors))
-
-
-def helper_pod_manifest(pod_name: str, helper_image: str) -> dict[str, Any]:
-    return {
-        "apiVersion": "v1",
-        "kind": "Pod",
-        "metadata": {
-            "name": pod_name,
-            "namespace": NAMESPACE,
-            "labels": {
-                "app.kubernetes.io/managed-by": "pocket-id-restore-script",
-            },
-        },
-        "spec": {
-            "restartPolicy": "Never",
-            "automountServiceAccountToken": False,
-            "securityContext": {
-                "runAsNonRoot": True,
-                "runAsUser": 1000,
-                "runAsGroup": 1000,
-                "fsGroup": 1000,
-                "seccompProfile": {"type": "RuntimeDefault"},
-            },
-            "containers": [
-                {
-                    "name": "helper",
-                    "image": helper_image,
-                    "command": ["sh", "-c", "trap 'exit 0' TERM INT; while true; do sleep 1; done"],
-                    "securityContext": {
-                        "allowPrivilegeEscalation": False,
-                        "readOnlyRootFilesystem": True,
-                        "capabilities": {"drop": ["ALL"]},
-                    },
-                    "volumeMounts": [
-                        {
-                            "name": "data",
-                            "mountPath": "/app/data",
-                            "readOnly": False,
-                        }
-                    ],
-                }
-            ],
-            "volumes": [
-                {
-                    "name": "data",
-                    "persistentVolumeClaim": {"claimName": PVC_NAME},
-                }
-            ],
-        },
-    }
-
-
 # All moves stay on the same filesystem. A leftover workspace signals an
 # interrupted restore and must never be treated as application data.
 STAGE_DATA = r"""
@@ -821,7 +370,7 @@ echo rolled-back
 @contextlib.contextmanager
 def stage_data_volume(k: Kubectl, data_tar_gz: Path, helper_image: str, digest: str):
     pod_name = f"pocket-id-restore-{secrets.token_hex(4)}"
-    manifest = helper_pod_manifest(pod_name, helper_image)
+    manifest = helper_pod_manifest(pod_name, helper_image, read_only=False)
     try:
         print(f"Starting temporary restore pod {NAMESPACE}/{pod_name}...", flush=True)
         k.run("create", "-f", "-", input_bytes=json.dumps(manifest).encode("utf-8"))
@@ -1108,21 +657,21 @@ def check_claim(pvc: dict[str, Any] | None, expected_uid: str) -> None:
         raise RestoreError("Pocket ID claim must be bound.")
 
 
-def restrict_access(k: Kubectl, repo: str, uid: str) -> None:
+def restrict_access(k: Kubectl, repo: str, uid: str, owner: str = "") -> None:
     # The workflow verifies the Cloudflare rule and tests both URLs from the runner.
-    dispatch_and_watch_enrollment(repo, action="restrict", claim_uid=uid)
+    dispatch_and_watch_enrollment(repo, action="restrict", claim_uid=uid, maintenance_run=owner)
     claim = k.json("-n", NAMESPACE, "get", "pvc", PVC_NAME)
     check_claim(claim, uid)
     if (claim["metadata"].get("annotations") or {}).get(APPROVAL_ANNOTATION):
         raise RestoreError("PVC approval still present after restrict workflow.")
 
 
-def publish(k: Kubectl, repo: str, uid: str, action: str = "release") -> None:
+def publish(k: Kubectl, repo: str, uid: str, action: str = "release", owner: str = "") -> None:
     check_claim(k.json("-n", NAMESPACE, "get", "pvc", PVC_NAME), uid)
-    dispatch_and_watch_enrollment(repo, action=action, claim_uid=uid)
+    dispatch_and_watch_enrollment(repo, action=action, claim_uid=uid, maintenance_run=owner)
     claim = k.json("-n", NAMESPACE, "get", "pvc", PVC_NAME)
     check_claim(claim, uid)
-    if not is_pvc_approved(claim):
+    if not approved(claim):
         raise RestoreError("Workflow finished without approving the selected claim.")
 
 
@@ -1149,6 +698,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     mode.add_argument("--restrict-only", action="store_true", help="Restrict access without restoring data.")
     mode.add_argument("--release-only", action="store_true", help="Release the current restriction without restoring data.")
     mode.add_argument("--adopt-only", action="store_true", help="Adopt an existing public installation without restoring data.")
+    parser.add_argument("--maintenance-run", default="",
+                        help="Existing pause run ID when resuming interrupted identity recovery.")
     parser.add_argument("--kubeconfig", help="Path to cluster kubeconfig.")
     parser.add_argument(
         "--repository",
@@ -1186,6 +737,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--request-timeout", default=DEFAULT_REQUEST_TIMEOUT)
     parser.add_argument("--rollout-timeout", default=DEFAULT_ROLLOUT_TIMEOUT)
     args = parser.parse_args(argv)
+    if args.maintenance_run and (not args.resume_identity or not args.maintenance_run.isdecimal()):
+        parser.error("--maintenance-run requires --resume-identity and a numeric pause run ID")
     if args.verify_only and (not args.backup_file or args.allow_empty_db or args.yes or args.skip_identity_reconcile):
         parser.error("--verify-only requires an archive and cannot be combined with restore overrides")
     if args.resume_identity and (args.allow_empty_db or args.yes or args.skip_identity_reconcile):
@@ -1209,20 +762,21 @@ def main(argv: list[str] | None = None) -> int:
         claim = k.json("-n", NAMESPACE, "get", "pvc", PVC_NAME)
         uid = (claim or {}).get("metadata", {}).get("uid", "")
         check_claim(claim, uid)
-        if is_pvc_approved(claim):
+        if approved(claim):
             raise RestoreError("Claim already approved. Resume is for interrupted, restricted restores only.")
         banner("RESUME IDENTITY ONLY", f"Kubeconfig: {kubeconfig}", f"Target PVC UID: {uid}",
                "The database, encryption key and volume will not be restored again.")
         if input("Type 'resume' to restrict access and reconcile identity: ").strip() != "resume":
             raise RestoreError("Cancelled by operator.")
-        restrict_access(k, args.repository, uid)
-        k.run("-n", NAMESPACE, "exec", f"deploy/{DEPLOYMENT}", "--", "/app/pocket-id", "healthcheck")
-        reconcile_identity_for_fresh_rebuild(k, repo_root, args.repository, [])
-        if should_release(args):
-            publish(k, args.repository, uid)
-            print("Identity reconciliation complete. Public access enabled.")
-        else:
-            print("Access restricted. Run restore-pocket-id.py --release-only when ready to provision SSO.")
+        with maintenance(args.repository, uid, args.maintenance_run) as owner:
+            restrict_access(k, args.repository, uid, owner)
+            k.run("-n", NAMESPACE, "exec", f"deploy/{DEPLOYMENT}", "--", "/app/pocket-id", "healthcheck")
+            reconcile_identity_for_fresh_rebuild(k, repo_root, args.repository, [])
+            if should_release(args):
+                publish(k, args.repository, uid, owner=owner)
+                print("Identity reconciliation complete. Public access enabled.")
+            else:
+                print("Access restricted. Run restore-pocket-id.py --release-only when ready to provision SSO.")
         return 0
 
     if not args.backup_file:
@@ -1285,40 +839,46 @@ def main(argv: list[str] | None = None) -> int:
             if confirmation != "restore":
                 raise RestoreError("Restore cancelled by operator.")
 
-        restrict_access(k, args.repository, uid)
+        with maintenance(args.repository, uid) as owner:
+            current = get_cluster_state(k)
+            check_claim(current["pvc"], uid)
+            if current["current_encryption_key_sha256"] != cluster_state["current_encryption_key_sha256"]:
+                raise RestoreError("Encryption key changed while waiting for maintenance.")
+            cluster_state = current
+            restrict_access(k, args.repository, uid, owner)
 
-        with quiesce_pocket_id(k, rollout_timeout=args.rollout_timeout) as progress:
-            check_claim(k.json("-n", NAMESPACE, "get", "pvc", PVC_NAME), uid)
-            with stage_data_volume(k, data_tar_gz, args.helper_image, manifest["fingerprints"]["data_tar_gz_sha256"]) as pod:
-                progress.safe_to_resume = key_matches
-                reconcile_encryption_key(
-                    k=k,
-                    repo=args.repository,
-                    cluster_state=cluster_state,
-                    backup_encryption_key=backup_key,
-                    backup_key_sha256=backup_key_sha256,
-                    work_dir=work_dir,
-                )
-                progress.safe_to_resume = False
-                result = k.run("-n", NAMESPACE, "exec", pod, "--", "sh", "-c", INSTALL_DATA)
-                if result.stdout.strip() == b"rolled-back":
+            with quiesce_pocket_id(k, rollout_timeout=args.rollout_timeout) as progress:
+                check_claim(k.json("-n", NAMESPACE, "get", "pvc", PVC_NAME), uid)
+                with stage_data_volume(k, data_tar_gz, args.helper_image, manifest["fingerprints"]["data_tar_gz_sha256"]) as pod:
                     progress.safe_to_resume = key_matches
-                    raise RestoreError("Installation failed. Original files restored.")
-                if result.stdout.strip() != b"installed":
-                    raise RestoreError("Unknown installation result.")
-                progress.safe_to_resume = True
+                    reconcile_encryption_key(
+                        k=k,
+                        repo=args.repository,
+                        cluster_state=cluster_state,
+                        backup_encryption_key=backup_key,
+                        backup_key_sha256=backup_key_sha256,
+                        work_dir=work_dir,
+                    )
+                    progress.safe_to_resume = False
+                    result = k.run("-n", NAMESPACE, "exec", pod, "--", "sh", "-c", INSTALL_DATA)
+                    if result.stdout.strip() == b"rolled-back":
+                        progress.safe_to_resume = key_matches
+                        raise RestoreError("Installation failed. Original files restored.")
+                    if result.stdout.strip() != b"installed":
+                        raise RestoreError("Unknown installation result.")
+                    progress.safe_to_resume = True
 
-        if not args.skip_identity_reconcile:
-            reconcile_identity_for_fresh_rebuild(
-                k=k,
-                repo_root=repo_root,
-                repo=args.repository,
-                sqlite_dbs=sqlite_dbs,
-            )
+            if not args.skip_identity_reconcile:
+                reconcile_identity_for_fresh_rebuild(
+                    k=k,
+                    repo_root=repo_root,
+                    repo=args.repository,
+                    sqlite_dbs=sqlite_dbs,
+                )
 
-        released = should_release(args)
-        if released:
-            publish(k, args.repository, uid)
+            released = should_release(args)
+            if released:
+                publish(k, args.repository, uid, owner=owner)
 
         banner(
             "RESTORE COMPLETE",

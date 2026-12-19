@@ -1,0 +1,74 @@
+"""Check the workflow wiring that unit tests of the individual scripts cannot see."""
+from pathlib import Path
+import re
+import unittest
+
+import yaml
+
+
+GITHUB = Path(__file__).resolve().parents[1] / ".github"
+
+
+def workflow(name):
+    return yaml.load((GITHUB / "workflows" / f"{name}.yml").read_text(), Loader=yaml.BaseLoader)
+
+
+class WorkflowTests(unittest.TestCase):
+    def test_mutations_queue_and_validation_has_no_cloud_identity(self):
+        for name in ("deploy", "destroy", "pocket-id-enrollment"):
+            data = workflow(name)
+            self.assertIn("terraform-deploy", data["concurrency"]["group"])
+            self.assertEqual(data["concurrency"]["queue"], "max")
+            self.assertIn("workflow_dispatch", data["on"])
+            if name != "deploy":
+                self.assertEqual(list(data["on"]), ["workflow_dispatch"])
+        self.assertEqual(workflow("validate")["permissions"], {"contents": "read"})
+
+    def test_build_only_follows_preflight_and_has_no_oidc(self):
+        data = workflow("deploy")
+        self.assertEqual(data["on"]["push"]["branches"], ["main"])
+        jobs = data["jobs"]
+        self.assertIn("inputs.rebuild_image", jobs["check_image"]["if"])
+        self.assertEqual(jobs["check_image"]["steps"][-1]["uses"], "./.github/actions/prepare")
+        image = jobs["image"]
+        self.assertEqual(image["needs"], "check_image")
+        self.assertEqual(image["permissions"], {"contents": "read"})
+        self.assertNotIn("actions/aws", str(image))
+        self.assertNotIn("actions/prepare", str(image))
+        self.assertIn("needs.check_image.outputs.revision", image["steps"][0]["with"]["ref"])
+        self.assertIn("needs.image.result == 'success'", jobs["deploy"]["if"])
+        self.assertIn("!inputs.rebuild_image", jobs["deploy"]["if"])
+
+    def test_deploy_order_and_gates(self):
+        steps = workflow("deploy")["jobs"]["deploy"]["steps"]
+        commands = [s.get("run", s.get("uses")) for s in steps]
+        order = ["actions/prepare", "lifecycle.py start", "enrollment.py create", "apply cluster",
+                 "enrollment.py revoke", "actions/pocket", "apply bootstrap", "pocket_waf.py verify",
+                 "apply identity", "lifecycle.py enable"]
+        indices = [next(i for i, cmd in enumerate(commands) if part in cmd) for part in order]
+        self.assertEqual(indices, sorted(indices))
+        for index in indices[1:]:
+            step = steps[index]
+            condition = step["if"]
+            if "revoke" in commands[index]:
+                self.assertIn("always()", condition)
+            elif "apply identity" in commands[index]:
+                self.assertIn("steps.verify.outputs.approved", condition)
+            else:
+                self.assertIn("steps.prepare.outputs.allowed", condition)
+
+    def test_destroy_order_and_preflight(self):
+        commands = "\n".join(step.get("run", "") for step in workflow("destroy")["jobs"]["destroy"]["steps"])
+        self.assertIn("for layer in identity bootstrap cluster", commands)
+        self.assertEqual(re.findall(r"(?:preflight|begin-destroy|destroy (?:bootstrap|identity|cluster)|finish-destroy)",
+                                    commands),
+                         ["preflight", "begin-destroy", "destroy identity", "destroy bootstrap",
+                          "destroy cluster", "finish-destroy"])
+
+    def test_all_remote_actions_are_pinned(self):
+        for file in GITHUB.rglob("*.yml"):
+            for action in re.findall(r"uses: ([^\s]+)", file.read_text()):
+                if action.startswith("./"):
+                    self.assertTrue((GITHUB.parent / action / "action.yml").exists())
+                else:
+                    self.assertRegex(action, r"@[0-9a-f]{40}$")

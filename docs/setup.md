@@ -15,11 +15,11 @@ The S3 bucket and IAM role are managed outside this repository.
   `s3:GetObject`/`s3:PutObject` for each `terraform.tfstate`;
   and `s3:GetObject`/`s3:PutObject`/`s3:DeleteObject` for each
   `terraform.tfstate.tflock`.
+- Allow `s3:GetObject` and `s3:PutObject` on `cluster/deployment-status` and listing with that prefix. No delete permission is needed for the marker.
 - Grant KMS access if the bucket uses a customer-managed key.
 
 The workflow restricts AWS authentication to account `154009488279`.
-Changing accounts also requires updating `allowed-account-ids` in
-[terraform-layer.yml](../.github/workflows/terraform-layer.yml).
+If the account changes, update the account check in [AWS state access](../.github/actions/aws/action.yml). The role needs to support one-hour sessions. Actions renews the session before long Terraform operations.
 
 ## Tailscale
 
@@ -124,12 +124,12 @@ authenticated. Store the Tailscale operator OAuth client ID and
 secret as separate records. Create an identity project for generated secrets.
 Store a dedicated Cloudflare WAF token in Bitwarden with Zone Read and Zone
 WAF Edit limited to the zone serving Pocket ID. Actions resolves the zone
-from the Pocket ID HTTPRoute and the zones visible to this token.
+from [the Pocket ID hostname](../argocd/pocket-host.txt) and the zones visible to this token.
 
 | Machine account token | Required access |
 | --- | --- |
 | `BWS_ACCESS_TOKEN` | Read cluster credentials and Cloudflare WAF token; read/write identity project |
-| `BWS_OPERATOR_ACCESS_TOKEN` | Read operator OAuth credentials, Cloudflare DNS token and identity project |
+| `BWS_OPERATOR_ACCESS_TOKEN` | Read operator OAuth credentials, both Cloudflare DNS tokens and identity project |
 
 ## GitHub Actions settings
 
@@ -140,8 +140,6 @@ Configure repository Actions secrets and variables:
 | Variable | `TF_STATE_BUCKET` | Existing S3 bucket |
 | Variable | `AWS_REGION` | Bucket region |
 | Variable | `AWS_IAM_ROLE` | GitHub OIDC role ARN |
-| Secret | `INFRASTRUCTURE_VARIABLE_TOKEN` | Fine-grained PAT limited to this repository, with Variables read/write |
-| Variable | `HCLOUD_INITIALIZED` | Workflow-managed; absent or `false` until initialization succeeds |
 | Secret | `BWS_ACCESS_TOKEN` | Provisioning machine-account token |
 | Secret | `BWS_OPERATOR_ACCESS_TOKEN` | Operator machine-account token |
 | Secret | `POCKET_OPERATOR_IP` | Public IPv4 and/or IPv6 addresses used exclusively by the enrollment operator, one per line |
@@ -158,14 +156,7 @@ Configure repository Actions secrets and variables:
 | Variable | `BWS_API_URL` | Optional; default `https://api.bitwarden.com` |
 | Variable | `BWS_IDENTITY_API_URL` | Optional; default `https://identity.bitwarden.com` |
 
-Create `INFRASTRUCTURE_VARIABLE_TOKEN` once using a fine-grained personal access
-token with repository **Variables: read and write** permission. The built-in
-`GITHUB_TOKEN` cannot be granted that permission. Keep the token valid (rotate it
-before expiration); initialization checks variable write access before building.
-The workflows create and update `HCLOUD_INITIALIZED` automatically. Do not set it
-to `true` manually to bypass initialization.
-
-`BWS_SECRET_IDS`:
+`BWS_SECRET_IDS`
 
 ```json
 {
@@ -176,7 +167,7 @@ to `true` manually to bypass initialization.
 }
 ```
 
-`BWS_OPERATOR_SECRET_IDS`:
+`BWS_OPERATOR_SECRET_IDS`
 
 ```json
 {
@@ -190,36 +181,8 @@ For Bitwarden EU, use `https://api.bitwarden.eu` and
 
 ## Deployment
 
-Configure the Cloudflare settings above before initialization. Reserve one
-custom WAF rule slot and keep the ExternalDNS token separate. Bootstrap checks
-the enrollment rule before installing Argo CD on a fresh cluster.
+Follow the [cutover checklist](operations.md#cutover) before the first dispatch. The repository and branch in the root chart and GitOps sources assume this will replace the contents of KurzaCationer/infrastructure on main. Private source repositories need Argo CD read access.
 
-Build a matching snapshot with **Hetzner Cloud Initialization** before the first
-apply. Select ARM for the current `cax21` default; non-`cax` types use x86.
-See [image builds](../terraform/cluster/hcloud-init/README.md).
+The three workflows that change infrastructure share the same concurrency group. They read the current main checkout and live S3 marker after acquiring the lock. They use [GitHub's multi-run queue](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency). Deploy and Destroy use Actions read permission to check the dispatch time against the marker. Manual retries require a new dispatch. The separate image job has read-only repository access and no OIDC permission.
 
-Successful initialization sets `HCLOUD_INITIALIZED=true` and automatically
-triggers **Terraform Apply** on the default branch. Pushes and merges to `main`
-also deploy while this variable is `true`; manual applies use the same gate.
-Pull requests only validate and do not receive the lifecycle token.
-Configure Argo CD repository read credentials if a Git source is private.
-
-## Deployment queue
-
-Initialization, Terraform deployment, Pocket ID enrollment and destroy share
-the `terraform-deploy` concurrency group. One operation can run and one can
-wait. A new eligible request can replace the waiting request even across
-workflows. It never cancels the active operation. Check Actions and resubmit a
-displaced manual operation if still needed.
-
-Change detection runs outside the lock. PRs, test-only or documentation-only
-changes and unsuccessful initialization events cannot replace a pending apply.
-Once admitted, deployment checks out the latest `main` commit and uses it for
-all validation and [ordered applies](development.md#reconciliation-on-main).
-The workflow reads `HCLOUD_INITIALIZED` live under the lock and each layer
-rechecks it, including retries. Missing, `false` or `destroying` values block
-deployment. API errors stop the run.
-
-Complete [Pocket ID administrator enrollment](pocket-id.md#administrator-enrollment)
-after bootstrap. Release runs the identity layer automatically. Verify
-[cluster and Argo CD access](access.md).
+For local maintenance, authenticate GitHub CLI with permission to dispatch and watch workflows. The scripts use the [workflow dispatch API](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event) on GitHub.com and follow the returned run ID. Use the same repository for the pause, enrollment and resume.

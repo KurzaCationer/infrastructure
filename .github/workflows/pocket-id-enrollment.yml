@@ -1,22 +1,19 @@
-name: Pocket ID Enrollment
-run-name: Pocket ID ${{ inputs.action }} ${{ inputs.request_id }}
-
+name: Pocket ID enrollment
+run-name: Pocket ID ${{ inputs.action }}
 on:
   workflow_dispatch:
     inputs:
       action:
-        description: Restrict for recovery, release after enrollment, or adopt an existing installation
-        required: true
+        description: Pause deployments for maintenance or manage public enrollment
         type: choice
-        options:
-          - restrict
-          - release
-          - adopt
+        options: [restrict, release, adopt, pause]
+        required: true
       claim_uid:
-        description: Current pocket-id-data PVC UID (required for release and adopt)
+        description: Current pocket-id-data PVC UID
         type: string
-      request_id:
-        description: Optional run identifier for the restore script
+        required: true
+      maintenance_run:
+        description: Pause run ID for a restore in progress
         type: string
 
 permissions:
@@ -24,18 +21,59 @@ permissions:
   id-token: write
 
 concurrency:
-  group: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && 'terraform-deploy' || github.run_id }}
-  cancel-in-progress: false
+  group: ${{ github.ref == 'refs/heads/main' && 'terraform-deploy' || github.run_id }}
+  queue: max
 
 jobs:
   enrollment:
-    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-    uses: ./.github/workflows/terraform-layer.yml
-    with:
-      layer: identity
-      enrollment: ${{ inputs.action }}
-      claim_uid: ${{ inputs.claim_uid }}
-    secrets:
-      INFRASTRUCTURE_VARIABLE_TOKEN: ${{ secrets.INFRASTRUCTURE_VARIABLE_TOKEN }}
-      BWS_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
-      POCKET_OPERATOR_IP: ${{ secrets.POCKET_OPERATOR_IP }}
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+      TF_IN_AUTOMATION: 'true'
+      TF_VAR_state_bucket: ${{ vars.TF_STATE_BUCKET }}
+      TF_VAR_aws_region: ${{ vars.AWS_REGION }}
+      BW_ORGANIZATION_ID: ${{ vars.BWS_ORGANIZATION_ID }}
+      BW_API_URL: ${{ vars.BWS_API_URL || 'https://api.bitwarden.com' }}
+      BW_IDENTITY_API_URL: ${{ vars.BWS_IDENTITY_API_URL || 'https://identity.bitwarden.com' }}
+      CLAIM_UID: ${{ inputs.claim_uid }}
+      MODE: ${{ inputs.action }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+        with:
+          operation: ${{ inputs.action }}
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
+        with:
+          version: '1.106.6'
+          oauth-client-id: ${{ vars.TS_CLIENT_ID }}
+          audience: ${{ vars.TS_AUDIENCE }}
+          tags: tag:ci
+      - name: Confirm the maintenance target and pause deployment
+        if: inputs.action == 'pause'
+        run: |
+          python3 .github/scripts/pocket_waf.py pause
+          python3 .github/scripts/lifecycle.py pause
+          echo "Resume with Deploy using maintenance_run=$GITHUB_RUN_ID" >> "$GITHUB_STEP_SUMMARY"
+      - uses: ./.github/actions/pocket
+        if: inputs.action != 'pause'
+        with:
+          mode: ${{ inputs.action }}
+          claim: ${{ inputs.claim_uid }}
+          token: ${{ secrets.BWS_ACCESS_TOKEN }}
+          operator_ip: ${{ secrets.POCKET_OPERATOR_IP }}
+      - name: Verify public access
+        id: verify
+        if: inputs.action != 'pause'
+        run: python3 .github/scripts/pocket_waf.py verify
+      - uses: ./.github/actions/aws
+        if: steps.verify.outputs.approved == 'true'
+      - name: Provision SSO for the approved installation
+        if: steps.verify.outputs.approved == 'true'
+        env:
+          BW_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
+        run: python3 .github/scripts/terraform_apply.py apply identity

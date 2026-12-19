@@ -1,0 +1,27 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: public-ingress
+  namespace: argocd
+  finalizers:
+  - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: public-ingress
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+    - ServerSideApply=true
+    - SkipDryRunOnMissingResource=true
+  source:
+    repoURL: https://github.com/KurzaCationer/infrastructure.git
+    targetRevision: main
+    path: argocd/platform/ingress
+    helm:
+      valuesObject:
+        organizationId: {{ required "Missing organization" .Values.organizationId | quote }}
+        publicIPv4: {{ required "Missing IP" .Values.publicIPv4 | quote }}

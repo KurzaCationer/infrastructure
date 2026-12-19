@@ -1,0 +1,62 @@
+name: Prepare deployment
+description: Check the live switch under the workflow lock and initialize only required Terraform roots
+inputs:
+  operation:
+    required: true
+    description: deploy, destroy, pause, restrict, release or adopt
+outputs:
+  allowed:
+    value: ${{ steps.gate.outputs.allowed }}
+    description: Whether to continue with infrastructure changes
+  status:
+    value: ${{ steps.gate.outputs.status }}
+    description: Current deployment status
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/aws
+    - name: Check deployment status and request
+      id: gate
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        OPERATION: ${{ inputs.operation }}
+        TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+        REBUILD: ${{ github.event.inputs.rebuild_image || 'false' }}
+        MAINTENANCE_RUN: ${{ github.event.inputs.maintenance_run }}
+        CLAIM_UID: ${{ github.event.inputs.claim_uid }}
+        CONFIRMATION: ${{ github.event.inputs.confirmation }}
+        RECOVERY: ${{ github.event.inputs.recovery }}
+      run: python3 .github/scripts/lifecycle.py check "$OPERATION"
+    - uses: ./.github/actions/terraform
+      if: &terraform steps.gate.outputs.allowed == 'true' && inputs.operation != 'pause' && inputs.operation != 'restrict'
+    - name: Initialize state and check configuration
+      if: *terraform
+      shell: bash
+      env:
+        OPERATION: ${{ inputs.operation }}
+        STATUS: ${{ steps.gate.outputs.status }}
+        REBUILD: ${{ github.event.inputs.rebuild_image || 'false' }}
+        TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+      run: |
+        init() {
+          terraform -chdir="$1" init -lockfile=readonly -input=false \
+            -backend-config="bucket=$TF_STATE_BUCKET" -backend-config="region=$AWS_REGION"
+        }
+        # Catch missing installation inputs before creating a billable server.
+        if [[ "$OPERATION" == deploy ]]; then
+          : "${TF_VAR_tailscale_magicdns_domain:?Set TS_MAGICDNS_DOMAIN}"
+          : "${TF_VAR_bitwarden_organization_id:?Set BWS_ORGANIZATION_ID}"
+          : "${TF_VAR_bitwarden_identity_project_id:?Set BWS_IDENTITY_PROJECT_ID}"
+          : "${TF_VAR_tailscale_operator_secret_ids:?Set BWS_OPERATOR_SECRET_IDS}"
+          : "${TF_VAR_bitwarden_secret_ids:?Set BWS_SECRET_IDS}"
+        fi
+        layers=(cluster bootstrap identity)
+        if [[ "$OPERATION" == release || "$OPERATION" == adopt ]]; then layers=(identity); fi
+        for layer in "${layers[@]}"; do
+          init "terraform/$layer"
+          terraform -chdir="terraform/$layer" validate -no-color
+          if [[ "$OPERATION" == deploy || ( "$OPERATION" == destroy && "$STATUS" == enabled ) ]]; then
+            python3 .github/scripts/terraform_apply.py check-state "$layer"
+          fi
+        done

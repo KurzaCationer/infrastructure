@@ -54,12 +54,9 @@ run "fresh_credentials" {
 
   assert {
     condition = (
-      kubernetes_secret_v1.bitwarden_auth.data_wo_revision == 1 &&
-      kubernetes_secret_v1.identity_bitwarden_auth.data_wo_revision == 1 &&
-      alltrue([for secret in kubernetes_secret_v1.public_bitwarden_auth : secret.data_wo_revision == 1]) &&
-      kubernetes_secret_v1.bitwarden_auth.metadata[0].namespace == "tailscale" &&
-      kubernetes_secret_v1.identity_bitwarden_auth.metadata[0].namespace == "pocket-id" &&
-      toset([for secret in kubernetes_secret_v1.public_bitwarden_auth : secret.metadata[0].namespace]) == toset(["cert-manager", "external-dns", "external-dns-melanie"])
+      alltrue([for secret in kubernetes_secret_v1.bitwarden_auth : secret.data_wo_revision == 1]) &&
+      toset([for secret in kubernetes_secret_v1.bitwarden_auth : secret.metadata[0].namespace]) ==
+      toset(["tailscale", "cert-manager", "external-dns", "external-dns-melanie", "pocket-id"])
     )
     error_message = "Fresh bootstrap must initialize BWS auth in all five namespaces."
   }
@@ -74,9 +71,7 @@ run "rotate_credentials" {
 
   assert {
     condition = (
-      kubernetes_secret_v1.bitwarden_auth.data_wo_revision == 2 &&
-      kubernetes_secret_v1.identity_bitwarden_auth.data_wo_revision == 2 &&
-      alltrue([for secret in kubernetes_secret_v1.public_bitwarden_auth : secret.data_wo_revision == 2])
+      alltrue([for secret in kubernetes_secret_v1.bitwarden_auth : secret.data_wo_revision == 2])
     )
     error_message = "One operator-token revision must rotate all five auth Secrets."
   }

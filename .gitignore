@@ -16,3 +16,10 @@ override.tf.json
 __pycache__/
 # Commit .terraform.lock.hcl when providers are added.
 **/.idea/*
+*.age
+*.kubeconfig
+*.pem
+*.key
+*.zip
+*.pyc
+.venv/

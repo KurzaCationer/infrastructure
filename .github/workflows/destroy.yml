@@ -1,0 +1,94 @@
+name: Destroy
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: Type destroy to permanently remove this installation
+        type: string
+        required: true
+      recovery:
+        description: Type verified for a checked backup and key or retire for permanent loss
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+  id-token: write
+
+concurrency:
+  group: >-
+    ${{ github.ref == 'refs/heads/main' && inputs.confirmation == 'destroy' &&
+        (inputs.recovery == 'verified' || inputs.recovery == 'retire') && 'terraform-deploy' || github.run_id }}
+  queue: max
+
+jobs:
+  destroy:
+    if: >-
+      github.ref == 'refs/heads/main' && inputs.confirmation == 'destroy' &&
+      (inputs.recovery == 'verified' || inputs.recovery == 'retire')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 225
+    env:
+      TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+      TF_IN_AUTOMATION: 'true'
+      TF_VAR_state_bucket: ${{ vars.TF_STATE_BUCKET }}
+      TF_VAR_aws_region: ${{ vars.AWS_REGION }}
+      BW_ORGANIZATION_ID: ${{ vars.BWS_ORGANIZATION_ID }}
+      BW_API_URL: ${{ vars.BWS_API_URL || 'https://api.bitwarden.com' }}
+      BW_IDENTITY_API_URL: ${{ vars.BWS_IDENTITY_API_URL || 'https://identity.bitwarden.com' }}
+      TF_VAR_tailscale_magicdns_domain: ${{ vars.TS_MAGICDNS_DOMAIN }}
+      TF_VAR_bitwarden_secret_ids: ${{ vars.BWS_SECRET_IDS }}
+      TF_VAR_bitwarden_organization_id: ${{ vars.BWS_ORGANIZATION_ID }}
+      TF_VAR_bitwarden_api_url: ${{ vars.BWS_API_URL || 'https://api.bitwarden.com' }}
+      TF_VAR_bitwarden_identity_url: ${{ vars.BWS_IDENTITY_API_URL || 'https://identity.bitwarden.com' }}
+      TF_VAR_bitwarden_identity_project_id: ${{ vars.BWS_IDENTITY_PROJECT_ID }}
+      TF_VAR_tailscale_operator_secret_ids: ${{ vars.BWS_OPERATOR_SECRET_IDS }}
+      TF_VAR_bitwarden_operator_access_token_revision: ${{ vars.BWS_OPERATOR_ACCESS_TOKEN_REVISION || '1' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+        with:
+          operation: destroy
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
+        with:
+          version: '1.106.6'
+          oauth-client-id: ${{ vars.TS_CLIENT_ID }}
+          audience: ${{ vars.TS_AUDIENCE }}
+          tags: tag:ci
+      - uses: ./.github/actions/aws
+      - name: Check access to all populated layers before disabling deployments
+        env:
+          BW_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
+          TF_VAR_bitwarden_operator_access_token: ${{ secrets.BWS_OPERATOR_ACCESS_TOKEN }}
+        timeout-minutes: 45
+        run: |
+          for layer in identity bootstrap cluster; do
+            python3 .github/scripts/terraform_apply.py preflight "$layer"
+          done
+      - uses: ./.github/actions/aws
+      - name: Block deployments until teardown completes
+        run: python3 .github/scripts/lifecycle.py begin-destroy
+      - name: Destroy identity
+        timeout-minutes: 50
+        env:
+          BW_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
+        run: python3 .github/scripts/terraform_apply.py destroy identity
+      - uses: ./.github/actions/aws
+      - name: Destroy bootstrap
+        timeout-minutes: 50
+        env:
+          BW_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
+          TF_VAR_bitwarden_operator_access_token: ${{ secrets.BWS_OPERATOR_ACCESS_TOKEN }}
+        run: python3 .github/scripts/terraform_apply.py destroy bootstrap
+      - uses: ./.github/actions/aws
+      - name: Destroy cluster
+        timeout-minutes: 50
+        env:
+          BW_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
+        run: python3 .github/scripts/terraform_apply.py destroy cluster
+      - name: Leave automatic deployment disabled
+        run: python3 .github/scripts/lifecycle.py finish-destroy

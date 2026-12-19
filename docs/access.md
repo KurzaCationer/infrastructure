@@ -8,43 +8,21 @@ the repository variables.
 AWS access must allow listing the state bucket, reading cluster state and
 decrypting it when a customer-managed KMS key is used. `AWS_PROFILE` is supported.
 
-## Kubeconfig
+## Kubeconfig and health
 
-Retrieve or refresh the admin kubeconfig from the repository root:
-
-```sh
-bash scripts/get-kubeconfig.sh
-export KUBECONFIG="$HOME/.kube/kurza-infrastructure.yaml"
-```
-
-Windows PowerShell:
+Run `python scripts/cluster.py fetch` from the repository root on Windows or Linux with Python 3.12 or later. This refreshes the local copy of the kubeconfig from the cluster state. It validates the endpoint and replaces the file only after successfully reading the output. It does not renew the client certificate on the node.
 
 ```powershell
-.\scripts\get-kubeconfig.bat
 $env:KUBECONFIG = "$env:USERPROFILE\.kube\kurza-infrastructure.yaml"
+python scripts/cluster.py check
 ```
-
-Run retrieval again after node replacement or credential changes. Failed retrieval
-preserves the existing file. Use absolute paths for `CLUSTER_DIR` and
-`KUBECONFIG_PATH` overrides.
-
-## Health checks
 
 ```sh
-bash scripts/check-cluster.sh
+export KUBECONFIG="$HOME/.kube/kurza-infrastructure.yaml"
+python3 scripts/cluster.py check
 ```
 
-```powershell
-.\scripts\check-cluster.bat
-```
-
-Checks reuse the kubeconfig, retrieving it automatically if missing or empty.
-An existing kubeconfig requires no Terraform, AWS or GitHub access.
-
-Checks cover node readiness, Cilium, platform deployments, Argo CD application
-sync and health, certificates and the public Gateway. Run after all layers are
-deployed. A failed check exits nonzero. Override `REQUEST_TIMEOUT` (default `30s`)
-or `ROLLOUT_TIMEOUT` (default `120s`) for slower connections or rollouts.
+Use `--file PATH` for another destination on both commands. Health checks fetch the file only when missing or empty. They check node readiness, Traefik, both DNS controllers, platform deployments, Argo CD applications, certificates and the public Gateway. Run them after enrollment. Inspect the active configuration before using any recovery tool.
 
 ## Tailscale SSH
 
@@ -73,16 +51,14 @@ Keep raw state, journals, identity details and sign-in links private.
 1. Check the [full policy and firewall](setup.md#cluster-access-policy) and
    [console access](#hetzner-console-recovery). Confirm the new node has
    `tag:kurza-cluster` and the ephemeral runner has only `tag:ci`.
-2. During the first **Terraform Apply**, use the console to correlate
+2. During the first **Deploy**, use the console to correlate
    `journalctl -b -u tailscaled --utc` with the runner's identity and apply
    interval. Check for root SSH sessions from that runner without a human
    check, starting with kube-hetzner's `terraform_data.initial_readiness`.
    The workflow suppresses provider output. A successful apply alone cannot
    identify the SSH server. If evidence is missing, record that as unverified.
 3. After the fresh cluster apply, run `terraform -chdir=terraform/cluster state list`.
-   Check for `initial_readiness`, `terraform_data.cilium_tailscale_sysctl`
-   and `terraform_data.tailscale_version` on the new node. Verify
-   `sysctl -n net.ipv4.conf.all.accept_local` returns `1` and
+   Check for `initial_readiness`, and `terraform_data.tailscale_version` on the new node. Verify
    `tailscale version --daemon` matches the pin in
    [main.tf](../terraform/cluster/main.tf).
 4. Verify the operator login above and run the probe below. Repeat it with

@@ -10,7 +10,7 @@ The first visitor can claim the administrator account. Configure the
 IP for each protocol you use. Everyone sharing an allowed IP can reach setup.
 Keep local Argo CD admin access.
 
-On a fresh install **Terraform Apply** creates or re-enables the first Cloudflare
+On a fresh install **Deploy** creates or re-enables the first Cloudflare
 custom block rule (`kurza_pocket_id_enrollment`) before bootstrap. It covers
 the entire hostname except for addresses in `POCKET_OPERATOR_IP`. Enter one
 public address per line in the same secret. Include both your IPv4 and IPv6
@@ -19,7 +19,7 @@ ignored. A CIDR range or invalid line stops the update. Identity provisioning wa
 for approval. Keep DNS proxied, the origin restricted to Cloudflare and the
 rule first. Remove any conflicting allow or bypass policies.
 
-1. The identity job checks that the GitHub runner receives HTTP 403 for
+1. Deploy checks the bound PVC, rollout and application health. The GitHub runner must receive HTTP 403 for
    `/setup` and `/.well-known/openid-configuration` while access is restricted.
 2. On a new installation, open `https://auth.kurza.nl/setup` from an allowed
    address. Create the administrator account and choose your sign-in method.
@@ -67,9 +67,7 @@ curl --fail https://auth.kurza.nl/.well-known/openid-configuration
 For deployment timeouts, check Bitwarden project permissions, PVC binding,
 certificates, Gateway/HTTPRoute status and Cloudflare DNS before rerunning.
 
-If operator logs show `set-by-bootstrap`, verify the Application source contains
-the generated UUID patches, terminate the stale Argo CD operation and sync the
-current source. Keep the existing keys.
+Check the root Application and the pocket-id Application Helm values if a Bitwarden UUID is missing. Keep the existing keys.
 
 ## Recovery and upgrades
 
@@ -81,7 +79,7 @@ upgrades or teardown, take a verified encrypted backup off cluster with
 python3 scripts/backup-pocket-id.py
 ```
 
-Requires `kubectl`, `age` and tailnet access (kubeconfig is fetched
+Requires Python 3.12 or later, `kubectl`, `age`, an authenticated `gh` with workflow access and tailnet access (kubeconfig is fetched
 automatically if missing). The script pauses both Argo CD self-heal layers
 (`infrastructure` and `pocket-id`), scales Pocket ID to `0`, captures the full
 `/app/data` directory from a read-only `1000:1000` helper pod, resumes Pocket
@@ -89,6 +87,12 @@ ID even if copying fails, bundles the [matching encryption key](pocket-id-encryp
 and Argo CD OIDC secret with integrity metadata, encrypts to
 `~/pocket-id-backups/` (refusing paths inside Git), and round-trip verifies
 decryption, SHA-256 checksums and SQLite `PRAGMA integrity_check`.
+
+### Deployment pause
+
+Backup and restore dispatch a [maintenance pause](operations.md#pause-and-resume) for the selected PVC before modifying workloads. Use `--repository OWNER/REPO` for a different installation. Keep the pause run ID printed in the terminal. Successful completion resumes deployments and reconciles any pending pushes. A failed or interrupted operation leaves the pause in place. Check Actions before retrying, including when a network problem interrupted the terminal.
+
+After a failed backup, check that Pocket ID and both sync policies recovered before resuming via **Deploy** with the pause ID. For an interrupted restore, verify the key and volume first. If only identity work remains, use the existing pause as described below. An enrollment workflow may have opened access before a later SSO failure. Check the actual WAF and approval before retrying. Use `restrict` with the matching claim and pause ID if needed.
 
 ### Verify recovery before maintenance
 
@@ -148,10 +152,10 @@ running this command. It uses the running database and does not check the
 group ID against an archive or restore the volume or encryption key again.
 
 ```sh
-python3 scripts/restore-pocket-id.py --resume-identity
+python3 scripts/restore-pocket-id.py --resume-identity --maintenance-run PAUSE_RUN_ID
 ```
 
-Check the kubeconfig and claim UID, then type `resume`. The script refuses
+Omit `--maintenance-run` only if no session is active. Check the kubeconfig and claim UID, then type `resume`. The script refuses
 an already approved claim, reapplies the restriction and checks Pocket ID
 health. It imports the missing administrator group through a private port
 forward before offering to remove an untracked Argo CD client.
@@ -180,12 +184,4 @@ Keep a working local Argo CD admin session during upgrades and recovery.
 
 ## Hostname changes
 
-Passkeys are tied to the Pocket ID hostname. Choose it before enrolling users.
-Update the workload's `APP_URL` and HTTPRoute together. The WAF reads both.
-Update the bootstrap `pocket_id` output, both the restricted and released probes in
-`.github/workflows/terraform-layer.yml`, the ingress validation check and public
-DNS/TLS configuration. Restore dispatches `pocket-id-enrollment.yml`, which
-uses the same probes. Run the [manifest checks](development.md#dependency-updates)
-before deployment.
-
-[Resource ownership](architecture.md) · [Teardown](operations.md#destroy)
+Choose the relying party hostname before registering passkeys. The [hostname file](../argocd/pocket-host.txt) supplies the route, application URL, WAF rule, probes and identity endpoint. Keep it covered by the Gateway listener, DNS filters and certificate. A hostname change requires a migration plan for passkeys and the old WAF rule.

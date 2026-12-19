@@ -1,0 +1,26 @@
+# One host port per node, with no external LoadBalancer service.
+deployment:
+  kind: DaemonSet
+service:
+  spec:
+    type: ClusterIP
+ports:
+  web:
+    port: 8000
+    hostPort: 80
+  websecure:
+    port: 8443
+    hostPort: 443
+providers:
+  kubernetesIngress:
+    enabled: false
+  kubernetesCRD:
+    enabled: false
+  kubernetesGateway:
+    enabled: true
+ingressClass:
+  enabled: false
+gateway:
+  enabled: false
+gatewayClass:
+  enabled: false

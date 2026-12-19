@@ -6,7 +6,7 @@ output "argocd_url" {
 output "pocket_id" {
   description = "Non-secret references used by the identity layer."
   value = {
-    url               = "https://auth.kurza.nl"
+    url               = "https://${local.pocket_host}"
     api_key_secret_id = bitwarden-secrets_secret.pocket_id_api.id
     project_id        = var.bitwarden_identity_project_id
   }

@@ -6,12 +6,16 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
+import time
 from functools import cache
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from pocket_enrollment import APPROVAL, approved
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from pocket import APPROVAL_ANNOTATION as APPROVAL, approved
+
 
 REF = "kurza_pocket_id_enrollment"
 PHASE = "http_request_firewall_custom"
@@ -21,21 +25,10 @@ PVC = ["kubectl", "-n", "pocket-id", "--request-timeout=30s"]
 
 @cache
 def hostname():
-    import yaml
-
-    manifest = Path(__file__).resolve().parents[2] / "argocd/workloads/pocket-id/resources.yaml"
-    with manifest.open(encoding="utf-8") as stream:
-        return manifest_hostname(yaml.safe_load_all(stream))
-
-
-def manifest_hostname(documents):
-    resources = {doc["kind"]: doc["spec"] for doc in documents if doc}
-    host, = resources["HTTPRoute"]["hostnames"]
-    containers = resources["Deployment"]["template"]["spec"]["containers"]
-    url, = [item["value"] for c in containers if c["name"] == "pocket-id"
-            for item in c["env"] if item["name"] == "APP_URL"]
-    if not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", host) or url != f"https://{host}":
-        raise ValueError("Expected one HTTPS Pocket ID hostname matching APP_URL")
+    path = Path(__file__).resolve().parents[2] / "argocd/pocket-host.txt"
+    host = path.read_text(encoding="ascii").strip()
+    if not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", host):
+        raise ValueError("Invalid Pocket ID host")
     return host
 
 
@@ -151,11 +144,30 @@ def record(claim, release):
                           "-p", json.dumps(patch)], check=True)
 
 
+def stable_claim(claim, uid):
+    if not uid or not claim or claim["metadata"]["uid"] != uid:
+        raise RuntimeError("Unexpected PVC. Check the target installation.")
+    if claim["status"]["phase"] != "Bound" or claim["metadata"].get("deletionTimestamp"):
+        raise RuntimeError("Expected a bound, stable claim.")
+
+
+def healthy(uid):
+    subprocess.run(PVC + ["wait", "--for=create", "deployment/pocket-id", "--timeout=300s"], check=True)
+    subprocess.run(PVC + ["rollout", "status", "deployment/pocket-id", "--timeout=300s"], check=True)
+    subprocess.run(PVC + ["exec", "deploy/pocket-id", "--", "/app/pocket-id", "healthcheck"], check=True)
+    claim = get_claim()
+    stable_claim(claim, uid)
+    return claim
+
+
 def run(mode):
+    if mode == "pause":
+        stable_claim(get_claim(), os.environ["CLAIM_UID"])
+        return
     if mode not in ("bootstrap", "restrict", "release", "adopt"):
         raise ValueError("Unknown Pocket ID enrollment action.")
     claim = get_claim()
-    if mode == "restrict" and os.environ.get("CLAIM_UID"):
+    if mode == "restrict":
         if not claim or claim["metadata"]["uid"] != os.environ["CLAIM_UID"]:
             raise RuntimeError("Unexpected PVC. Check the restore target.")
     if mode == "bootstrap" and claim and approved(claim):
@@ -164,7 +176,7 @@ def run(mode):
     current = managed(ruleset)
     if mode in ("bootstrap", "restrict"):
         if mode == "bootstrap" and claim and not current:
-            raise RuntimeError("Unapproved existing PVC. Run restrict or adopt after verifying ownership.")
+            raise RuntimeError("Unapproved existing PVC. Verify ownership and run restrict before retrying.")
         configure(ruleset, True)
         if claim and mode == "restrict":
             record(claim, False)
@@ -173,11 +185,9 @@ def run(mode):
 
     if os.environ["GITHUB_RUN_ATTEMPT"] != "1":
         raise RuntimeError("Start a fresh enrollment dispatch for the current claim.")
-    if not claim or claim["metadata"]["uid"] != os.environ["CLAIM_UID"]:
-        raise RuntimeError("Unexpected PVC. Verify enrollment again.")
-    if claim["status"]["phase"] != "Bound" or claim["metadata"].get("deletionTimestamp"):
-        raise RuntimeError("Expected a bound, stable claim.")
-    subprocess.run(PVC + ["rollout", "status", "deployment/pocket-id", "--timeout=60s"], check=True)
+    stable_claim(claim, os.environ["CLAIM_UID"])
+    if healthy(os.environ["CLAIM_UID"]) != claim:
+        raise RuntimeError("Claim changed during verification.")
     if mode == "adopt":
         if current:
             raise RuntimeError("Managed rule exists. Use release.")
@@ -185,10 +195,8 @@ def run(mode):
         return
     if not current:
         raise RuntimeError("Missing enrollment restriction. Run restrict.")
-    if get_claim() != claim:
-        raise RuntimeError("Claim changed during verification.")
     if not current["enabled"] or ruleset["rules"][0] != current:
-        raise RuntimeError("Rule inactive or out of order. Run restrict or retry Terraform Apply if approved.")
+        raise RuntimeError("Rule inactive or out of order. Run restrict or retry Deploy if approved.")
     if current["expression"] != rule(os.environ["POCKET_OPERATOR_IP"], True)["expression"]:
         raise RuntimeError("Operator changed. Run restrict again before release.")
     try:
@@ -199,5 +207,78 @@ def run(mode):
         raise
 
 
+def probe(path, expected):
+    for attempt in range(30):
+        result = subprocess.run(["curl", "-s", "-o", os.devnull, "-w", "%{http_code}",
+                                 "--max-time", "10", f"https://{hostname()}/{path}"],
+                                stdout=subprocess.PIPE, text=True)
+        if result.returncode == 0 and result.stdout == expected:
+            return
+        if expected == "403" and result.returncode == 0 and not result.stdout.startswith("5"):
+            break
+        if attempt < 29:
+            time.sleep(10)
+    sys.exit(f"Expected HTTP {expected} for /{path}. Check the enrollment restriction and DNS.")
+
+
+def verify():
+    mode = os.getenv("MODE", "bootstrap")
+    subprocess.run(PVC + ["wait", "--for=create", "pvc/pocket-id-data", "--timeout=300s"], check=True)
+    claim = get_claim()
+    if not claim:
+        sys.exit("Pocket ID claim missing.")
+    uid = claim["metadata"]["uid"] if mode == "bootstrap" else os.environ["CLAIM_UID"]
+    if mode != "restrict":
+        subprocess.run(PVC + ["wait", "--for=jsonpath={.status.phase}=Bound",
+                              "pvc/pocket-id-data", "--timeout=300s"], check=True)
+        claim = healthy(uid)
+    # Restriction must still be possible while the application is down.
+    if claim["metadata"]["uid"] != uid:
+        sys.exit("Pocket ID claim changed during verification.")
+    if not approved(claim):
+        if mode in {"release", "adopt"}:
+            sys.exit("Pocket ID approval was lost. Restrict access and inspect the claim.")
+        if mode == "restrict" and (claim["metadata"].get("annotations") or {}).get(APPROVAL):
+            sys.exit("Unexpected approval after restriction")
+        probe("setup", "403")
+        probe(".well-known/openid-configuration", "403")
+        print("Public access blocked. Complete administrator enrollment to provision SSO.")
+        result = False
+    else:
+        if mode == "restrict":
+            sys.exit("Unexpected approval after restriction")
+        probe(".well-known/openid-configuration", "200")
+        result = True
+    latest = get_claim()
+    if mode != "restrict":
+        stable_claim(latest, uid)
+    if not latest or latest["metadata"]["uid"] != uid or approved(latest) != result:
+        sys.exit("Pocket ID claim or approval changed during public checks.")
+    return result
+
+
 if __name__ == "__main__":
-    run(sys.argv[1])
+    with tempfile.TemporaryDirectory() as work:
+        os.environ["KUBECONFIG"] = str(Path(work) / "config")
+        with open(os.environ["KUBECONFIG"], "wb") as target:
+            # Keep emergency restriction independent of Terraform modules and providers.
+            if os.getenv("MODE", "bootstrap") != "bootstrap":
+                uri = f"s3://{os.environ['TF_STATE_BUCKET']}/cluster/terraform.tfstate"
+                raw = subprocess.check_output(["aws", "s3", "cp", uri, "-", "--only-show-errors"])
+                try:
+                    state = json.loads(raw)
+                    if state["version"] != 4:
+                        raise ValueError
+                    target.write(state["outputs"]["kubeconfig"]["value"].encode())
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    sys.exit("Unable to read cluster credentials from state.")
+            else:
+                subprocess.run(["terraform", "-chdir=terraform/cluster", "output", "-raw", "kubeconfig"],
+                               stdout=target, check=True)
+            if not target.tell():
+                sys.exit("Empty cluster credentials")
+        if sys.argv[1] == "verify":
+            with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                print(f"approved={str(verify()).lower()}", file=out)
+        else:
+            run(sys.argv[1])

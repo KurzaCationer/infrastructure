@@ -17,7 +17,7 @@ configs:
   cm:
     admin.enabled: true
     users.anonymous.enabled: false
-    # Issuers in the next sync wave must wait for the Cloudflare token.
+    # Wait for Pocket ID secrets before starting the workload.
     resource.customizations.health.k8s.bitwarden.com_BitwardenSecret: |
       if obj.status ~= nil and obj.status.conditions ~= nil then
         for _, condition in ipairs(obj.status.conditions) do
@@ -57,7 +57,7 @@ extraObjects:
         resourceNames: [argocd]
         verbs: [get, list, watch, delete]
       - apiGroups: [tailscale.com]
-        resources: [proxygroups, proxyclasses]
+        resources: [proxygroups]
         resourceNames: [argocd-ingress]
         verbs: [get, list, watch, delete]
       - apiGroups: [argoproj.io]
@@ -139,6 +139,7 @@ extraObjects:
                   mountPath: /etc/cleanup
                   readOnly: true
               args: [delete, ingress, argocd, --namespace=argocd, --ignore-not-found=true, --wait=true, --timeout=120s, --request-timeout=30s]
+          containers:
             - name: delete-proxygroup
               image: registry.k8s.io/kubectl:v1.38.0
               command: [kubectl, --kubeconfig=/etc/cleanup/config]
@@ -147,35 +148,12 @@ extraObjects:
                   mountPath: /etc/cleanup
                   readOnly: true
               args: [delete, proxygroup.tailscale.com, argocd-ingress, --ignore-not-found=true, --wait=true, --timeout=120s, --request-timeout=30s]
-          containers:
-            - name: delete-proxyclass
-              image: registry.k8s.io/kubectl:v1.38.0
-              command: [kubectl, --kubeconfig=/etc/cleanup/config]
-              volumeMounts:
-                - name: kubeconfig
-                  mountPath: /etc/cleanup
-                  readOnly: true
-              args: [delete, proxyclass.tailscale.com, argocd-ingress, --ignore-not-found=true, --wait=true, --timeout=120s, --request-timeout=30s]
-  - apiVersion: tailscale.com/v1alpha1
-    kind: ProxyClass
-    metadata:
-      name: argocd-ingress
-    spec:
-      statefulSet:
-        pod:
-          tailscaleContainer:
-            # UDP segmentation offload stalls bulk traffic on this Cilium path.
-            # https://github.com/tailscale/tailscale/issues/20858
-            env:
-              - name: TS_DEBUG_DISABLE_UDP_GSO
-                value: "true"
   - apiVersion: tailscale.com/v1alpha1
     kind: ProxyGroup
     metadata:
       name: argocd-ingress
     spec:
       type: ingress
-      proxyClass: argocd-ingress
       # A ProxyGroup creates a Tailscale Service even with a single replica.
       replicas: 1
       tags:

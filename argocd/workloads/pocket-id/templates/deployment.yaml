@@ -1,0 +1,92 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pocket-id
+  namespace: pocket-id
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: pocket-id
+  template:
+    metadata:
+      labels:
+        app: pocket-id
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: pocket-id
+        image: ghcr.io/pocket-id/pocket-id:v3.2.0
+        ports:
+        - name: http
+          containerPort: 1411
+        env:
+        - name: APP_URL
+          value: https://{{ required "Missing host" .Values.host }}
+        - name: ENCRYPTION_KEY_FILE
+          value: /run/secrets/pocket-id/encryption-key
+        - name: STATIC_API_KEY_FILE
+          value: /run/secrets/pocket-id/api-key
+        # Only Cloudflare can reach the public origin; the Gateway routes here.
+        - name: TRUSTED_PLATFORM
+          value: CF-Connecting-IP
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        resources:
+          requests:
+            cpu: 50m
+            memory: 128Mi
+          limits:
+            memory: 512Mi
+        startupProbe:
+          exec:
+            command: [/app/pocket-id, healthcheck]
+          periodSeconds: 5
+          timeoutSeconds: 5
+          failureThreshold: 30
+        readinessProbe:
+          exec:
+            command: [/app/pocket-id, healthcheck]
+          periodSeconds: 10
+          timeoutSeconds: 5
+        livenessProbe:
+          exec:
+            command: [/app/pocket-id, healthcheck]
+          periodSeconds: 30
+          timeoutSeconds: 5
+        volumeMounts:
+        - name: data
+          mountPath: /app/data
+        - name: encryption-key
+          mountPath: /run/secrets/pocket-id
+          readOnly: true
+        - name: tmp
+          mountPath: /tmp
+        # The v3 SQLite migration downloads and runs its upgrade tool here.
+        - name: cache
+          mountPath: /app/cache
+      volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: pocket-id-data
+      - name: encryption-key
+        secret:
+          secretName: pocket-id
+          defaultMode: 0440
+      - name: tmp
+        emptyDir: {}
+      - name: cache
+        emptyDir: {}

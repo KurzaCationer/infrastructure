@@ -1,0 +1,224 @@
+"""Render the effective GitOps manifests using mocked Terraform state."""
+
+import json
+import re
+import subprocess
+import tempfile
+from pathlib import Path
+from uuid import UUID
+
+import yaml
+
+import pocket_waf
+
+BOOTSTRAP = Path("terraform/bootstrap")
+# Independent expectations for the fresh_credentials fixture.
+ORGANIZATION = str(UUID(int=1))
+PUBLIC_IP = "192.0.2.10"
+TARGET = "external-dns.kubernetes.io/target"
+DNS = {
+    "external-dns": ("api-token", "kurza-infrastructure"),
+    "external-dns-melanie": ("api-token-melanie", "tenchi-infrastructure"),
+}
+POCKET_KEYS = {"encryption-key": str(UUID(int=4)), "api-key": str(UUID(int=5))}
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def one(resources, kind, name):
+    matches = [r for r in resources if r["kind"] == kind and r["metadata"]["name"] == name]
+    require(len(matches) == 1, f"Expected one {kind} {name}, found {len(matches)}")
+    return matches[0]
+
+
+def render(*command):
+    print("Rendering", *command, flush=True)
+    try:
+        output = subprocess.check_output(command, stderr=subprocess.PIPE)
+    except subprocess.CalledProcessError as error:
+        raise ValueError(error.stderr.decode(errors="replace").strip()) from error
+    resources = [doc for doc in yaml.safe_load_all(output) if doc]
+    require(resources and all(obj.get("kind") for obj in resources),
+            f"Missing Kubernetes resources from {command}")
+    return resources
+
+
+def bootstrap_state():
+    # Keep verbose test state out of CI logs. Never read a live backend.
+    fixture = Path("tests/credentials.tftest.hcl")
+    result = subprocess.run(
+        ["terraform", "test", f"-filter={fixture}", "-verbose", "-json"],
+        cwd=BOOTSTRAP, stdout=subprocess.PIPE,
+    )
+    if result.returncode:
+        events = (json.loads(line) for line in result.stdout.splitlines())
+        errors = [event["diagnostic"]["summary"] for event in events
+                  if event["type"] == "diagnostic" and event["diagnostic"]["severity"] == "error"]
+        reason = "; ".join(errors) or f"Run terraform test in {BOOTSTRAP}"
+        raise ValueError(f"Mock bootstrap failed. {reason}")
+    for line in result.stdout.splitlines():
+        event = json.loads(line)
+        if event["type"] == "test_state" and event["@testrun"] == "fresh_credentials":
+            state = event["test_state"]
+            releases = {r["name"]: r["values"] for r in state["root_module"]["resources"]
+                        if r["type"] == "helm_release"}
+            return releases, state["outputs"]
+    raise ValueError("Missing fresh_credentials mock state")
+
+
+def render_release(release):
+    # Pass each values document to Helm in provider order, including yamlencode overrides.
+    with tempfile.TemporaryDirectory() as directory:
+        chart = release["chart"]
+        options = []
+        if release.get("repository"):
+            require(re.fullmatch(r"\d+\.\d+\.\d+", release["version"]), "Expected a pinned chart")
+            options.extend(["--repo", release["repository"], "--version", release["version"]])
+        else:
+            chart = str(BOOTSTRAP / chart)
+        for index, values in enumerate(release["values"]):
+            path = Path(directory) / f"{index}.yaml"
+            path.write_text(values, encoding="utf-8")
+            options.extend(["--values", str(path)])
+        return render("helm", "template", release["name"], chart,
+                      "--namespace", release["namespace"], *options)
+
+
+def children(objects, name):
+    app = one(objects, "Application", name)["spec"]
+    require(app["syncPolicy"]["automated"].get("enabled", True), f"{name} sync disabled")
+    source = app["source"]
+    return render_release({
+        "name": name, "namespace": app["destination"]["namespace"],
+        "chart": str(Path(source["path"]).resolve()),
+        "values": [yaml.safe_dump(source["helm"]["valuesObject"])],
+    })
+
+
+def mappings(resources, namespace, name):
+    obj, = [r for r in resources if r["kind"] == "BitwardenSecret"
+            and r["metadata"]["namespace"] == namespace and r["spec"]["secretName"] == name]
+    spec = obj["spec"]
+    require(spec["organizationId"] == ORGANIZATION and spec["onlyMappedSecrets"] is True
+            and spec["authToken"] == {"secretName": "bitwarden-auth", "secretKey": "token"},
+            f"Unexpected Bitwarden access for {namespace}")
+    result = {item["secretKeyName"]: item["bwSecretId"] for item in spec["map"]}
+    require(len(result) == len(spec["map"]), "Duplicate key")
+    return result
+
+
+def check_ingress(resources):
+    gateway = one(resources, "Gateway", "public")
+    require(gateway["metadata"]["annotations"][TARGET] == PUBLIC_IP, "Incorrect Gateway target")
+    listeners = {item["name"]: item for item in gateway["spec"]["listeners"]}
+    require(listeners["melanievandegraaf-nl-https"]["hostname"] == "melanievandegraaf.nl",
+            "The external portfolio names the apex listener")
+    require(listeners["kurza-nl-https"]["hostname"] == "*.kurza.nl", "Identity listener missing")
+    ids = set()
+    for controller, (key, _) in DNS.items():
+        token = mappings(resources, controller, "cloudflare-api-token")
+        ids.add(UUID(token[key]))
+        require(token == mappings(resources, "cert-manager", f"cloudflare-{controller}")
+                and list(token) == [key], f"Incorrect {controller} credentials")
+        issuer = one(resources, "ClusterIssuer", f"letsencrypt-{controller}")
+        solver, = issuer["spec"]["acme"]["solvers"]
+        require(solver["dns01"]["cloudflare"]["apiTokenSecretRef"] ==
+                {"name": f"cloudflare-{controller}", "key": key}, "Incorrect issuer token")
+        for zone in solver["selector"]["dnsZones"]:
+            cert = one(resources, "Certificate", zone.replace(".", "-") + "-wildcard")["spec"]
+            require(cert["issuerRef"]["name"] == issuer["metadata"]["name"]
+                    and cert["dnsNames"] == [zone, "*." + zone], "Incorrect certificate")
+            for host in cert["dnsNames"]:
+                listener, = [item for item in listeners.values() if item.get("hostname") == host]
+                require(listener["tls"]["certificateRefs"][0]["name"] == cert["secretName"],
+                        "Incorrect TLS secret")
+    require(len(ids) == 2, "Cloudflare accounts require distinct credentials")
+
+
+def check_dns(resources, name):
+    key, owner = DNS[name]
+    one(resources, "ClusterRole", name)
+    binding = one(resources, "ClusterRoleBinding", f"{name}-viewer")
+    account = one(resources, "ServiceAccount", name)
+    deployment = one(resources, "Deployment", name)
+    pod = deployment["spec"]["template"]["spec"]
+    require(binding["roleRef"]["kind"] == "ClusterRole" and binding["roleRef"]["name"] == name
+            and binding["subjects"] == [{"kind": "ServiceAccount", "name": name, "namespace": name}]
+            and account["metadata"]["namespace"] == deployment["metadata"]["namespace"] == name
+            and pod["serviceAccountName"] == name, f"Incorrect {name} RBAC")
+    container, = [c for c in pod["containers"] if c["name"] == "external-dns"]
+    token, = [e for e in container["env"] if e["name"] == "CF_API_TOKEN"]
+    owners = [a for a in container["args"] if a.startswith("--txt-owner-id=")]
+    require(token["valueFrom"]["secretKeyRef"] == {"name": "cloudflare-api-token", "key": key}
+            and owners == [f"--txt-owner-id={owner}"], f"Incorrect {name} token or TXT owner")
+
+
+def render_charts(apps):
+    rendered = {}
+    for app in apps:
+        if app["kind"] != "Application":
+            continue
+        spec = app["spec"]
+        for source in spec.get("sources", [spec.get("source", {})]):
+            if "chart" not in source:
+                continue
+            helm = source["helm"]
+            values = []
+            for path in helm["valueFiles"]:
+                values.extend(["--values", path.removeprefix("$values/")])
+            rendered[app["metadata"]["name"]] = render(
+                "helm", "template", helm["releaseName"], source["chart"],
+                "--repo", source["repoURL"], "--version", source["targetRevision"],
+                "--namespace", spec["destination"]["namespace"], *values,
+            )
+    for name in DNS:
+        check_dns(rendered[name], name)
+
+
+def main():
+    releases, outputs = bootstrap_state()
+    traefik = render_release(releases["traefik"])
+    pod = one(traefik, "DaemonSet", "traefik")["spec"]["template"]["spec"]
+    container, = pod["containers"]
+    ports = {(p.get("hostPort"), p["containerPort"]) for p in container["ports"] if p.get("hostPort")}
+    require(ports == {(80, 8000), (443, 8443)}, "Unexpected host bindings")
+    require(one(traefik, "Service", "traefik")["spec"]["type"] == "ClusterIP"
+            and "--providers.kubernetesgateway" in container["args"]
+            and f"--providers.kubernetesgateway.statusaddress.ip={PUBLIC_IP}" in container["args"]
+            and not any(o["kind"] in {"Gateway", "GatewayClass"} for o in traefik),
+            "Traefik must serve the GitOps Gateway on the node IP")
+    render_release(releases["bitwarden_operator"])
+    render_release(releases["tailscale_operator"])
+    argo = render_release(releases["argocd"])
+    require(one(argo, "ConfigMap", "argocd-cm")["data"]["url"] == outputs["argocd_url"]["value"],
+            "Argo CD URL override missing")
+    one(argo, "Job", "argocd-tailscale-cleanup")
+    one(argo, "Ingress", "argocd")
+    oauth = mappings(render_release(releases["tailscale_credentials"]), "tailscale", "operator-oauth")
+    require(oauth == {"client_id": str(UUID(int=2)), "client_secret": str(UUID(int=3))}, "OAuth keys")
+    root = render_release(releases["argocd_root"])
+    apps = children(root, "infrastructure")
+    require(one(apps, "Application", "showcase-portfolio")["spec"]["project"] == "showcase",
+            "Portfolio must use its own project")
+    one(apps, "AppProject", "showcase")
+    pocket = children(apps, "pocket-id")
+    require(mappings(pocket, "pocket-id", "pocket-id") == POCKET_KEYS, "Swapped identity keys")
+    host = pocket_waf.hostname()
+    route = one(pocket, "HTTPRoute", "pocket-id")["spec"]
+    pod = one(pocket, "Deployment", "pocket-id")["spec"]["template"]["spec"]
+    url, = [item["value"] for item in pod["containers"][0]["env"] if item["name"] == "APP_URL"]
+    require(route["hostnames"] == [host] and url == f"https://{host}" == outputs["pocket_id"]["value"]["url"],
+            "Route, WAF, identity and APP_URL must agree")
+    ingress = children(apps, "public-ingress")
+    check_ingress(ingress)
+    for listener in one(ingress, "Gateway", "public")["spec"]["listeners"]:
+        require(listener["port"] == {"HTTP": 8000, "HTTPS": 8443}[listener["protocol"]],
+                "Gateway listener must match the Traefik entrypoint")
+    render_charts(apps)
+
+
+if __name__ == "__main__":
+    main()

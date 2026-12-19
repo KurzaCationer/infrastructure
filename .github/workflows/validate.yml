@@ -1,0 +1,53 @@
+name: Validate
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: validate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  terraform:
+    name: Validate ${{ matrix.layer }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        layer: [cluster, bootstrap, identity]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/terraform
+      - name: Validate configuration and run mocked plans
+        working-directory: terraform/${{ matrix.layer }}
+        run: |
+          terraform fmt -check -recursive
+          terraform init -backend=false -input=false -lockfile=readonly
+          terraform validate
+          terraform test
+      - name: Verify the image bundle and simulate daemon upgrades
+        if: matrix.layer == 'cluster'
+        run: |
+          bash images/build.sh verify
+          bash terraform/cluster/tests/update-tailscale.sh
+
+  manifests:
+    env:
+      PYTHONPATH: .github/scripts
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/terraform
+      - name: Test workflows and recovery
+        run: /usr/bin/python3 -m unittest discover -s tests
+      - name: Render the bootstrap and GitOps charts with test inputs
+        run: |
+          terraform -chdir=terraform/bootstrap init -backend=false -input=false -lockfile=readonly
+          /usr/bin/python3 tests/check_manifests.py

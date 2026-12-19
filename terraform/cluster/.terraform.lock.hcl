@@ -289,6 +289,7 @@ provider "registry.terraform.io/loafoe/ssh" {
   constraints = "2.9.0"
   hashes = [
     "h1:/cXMEG8Fq51Qv2etVHqGMnFgYu8TvhUAdkTFi71Bru4=",
+    "h1:IezwmOFH0izyb57Ic/ywiItQeHgfWU2zbXYSwP4NZ9g=",
     "zh:1e096e1aa6d4e81e8eb6bd7fd1cfe349ffdceb075d0243ac9531eb035abfa264",
     "zh:393cdd7b6f67fd4e37183d2a802346050cb3c3176adaf902069e831a93e28490",
     "zh:3d4911e44a967a097e5866b5e32a2d6ab2e0f10e4298532383bca03165d20dbb",

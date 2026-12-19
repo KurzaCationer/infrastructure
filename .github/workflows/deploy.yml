@@ -1,0 +1,201 @@
+name: Deploy
+on:
+  workflow_dispatch:
+    inputs:
+      rebuild_image:
+        description: Build a fresh ARM Leap Micro snapshot first (empty installation only)
+        type: boolean
+        default: false
+      maintenance_run:
+        description: Resume a completed maintenance session by its pause run ID (leave empty for normal deployment)
+        type: string
+  push:
+    branches: [main]
+    paths:
+      - 'terraform/**'
+      - '!terraform/**/tests/**'
+      - '!terraform/**/*.md'
+      - 'argocd/pocket-host.txt'
+      - 'scripts/pocket.py'
+      - '.github/actions/**'
+      - '.github/scripts/**'
+      - '.github/workflows/deploy.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.ref == 'refs/heads/main' && 'terraform-deploy' || github.run_id }}
+  queue: max
+
+jobs:
+  check_image:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.rebuild_image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: &state
+      contents: read
+      actions: read
+      id-token: write
+    env: &deployment
+      TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+      TF_IN_AUTOMATION: 'true'
+      TF_VAR_state_bucket: ${{ vars.TF_STATE_BUCKET }}
+      TF_VAR_aws_region: ${{ vars.AWS_REGION }}
+      BW_ORGANIZATION_ID: ${{ vars.BWS_ORGANIZATION_ID }}
+      BW_API_URL: ${{ vars.BWS_API_URL || 'https://api.bitwarden.com' }}
+      BW_IDENTITY_API_URL: ${{ vars.BWS_IDENTITY_API_URL || 'https://identity.bitwarden.com' }}
+      TF_VAR_tailscale_magicdns_domain: ${{ vars.TS_MAGICDNS_DOMAIN }}
+      TF_VAR_bitwarden_secret_ids: ${{ vars.BWS_SECRET_IDS }}
+      TF_VAR_bitwarden_organization_id: ${{ vars.BWS_ORGANIZATION_ID }}
+      TF_VAR_bitwarden_api_url: ${{ vars.BWS_API_URL || 'https://api.bitwarden.com' }}
+      TF_VAR_bitwarden_identity_url: ${{ vars.BWS_IDENTITY_API_URL || 'https://identity.bitwarden.com' }}
+      TF_VAR_bitwarden_identity_project_id: ${{ vars.BWS_IDENTITY_PROJECT_ID }}
+      TF_VAR_tailscale_operator_secret_ids: ${{ vars.BWS_OPERATOR_SECRET_IDS }}
+      TF_VAR_bitwarden_operator_access_token_revision: ${{ vars.BWS_OPERATOR_ACCESS_TOKEN_REVISION || '1' }}
+    outputs:
+      revision: ${{ steps.source.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: source
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+        with:
+          operation: deploy
+
+  image:
+    needs: check_image
+    if: github.run_attempt == 1 && needs.check_image.outputs.revision != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.check_image.outputs.revision }}
+          persist-credentials: false
+      - uses: ./.github/actions/terraform
+      - name: Install Packer
+        uses: hashicorp/setup-packer@ce93c3c08a6c2ff2275bf4b54ff0d9a75f6c9789 # v3.4.0
+        with:
+          version: '1.16.3'
+      - name: Validate builder secret reference
+        id: hcloud
+        env:
+          IDS: ${{ vars.BWS_SECRET_IDS }}
+        run: |
+          id=$(jq -er '.hcloud_token | strings | select(test("^[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$"))' <<< "$IDS")
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+      - name: Retrieve image builder token
+        uses: bitwarden/sm-action@1238aae8fc64b212641190a9227c8a734ab1a793 # v3.0.1
+        id: builder
+        with:
+          access_token: ${{ secrets.BWS_ACCESS_TOKEN }}
+          api_url: ${{ vars.BWS_API_URL || 'https://api.bitwarden.com' }}
+          identity_url: ${{ vars.BWS_IDENTITY_API_URL || 'https://identity.bitwarden.com' }}
+          set_env: 'false'
+          secrets: |
+            ${{ steps.hcloud.outputs.id }} > HCLOUD_TOKEN
+      - name: Build Leap Micro for ARM
+        env:
+          HCLOUD_TOKEN: ${{ steps.builder.outputs.HCLOUD_TOKEN }}
+        run: bash images/build.sh arm
+
+  deploy:
+    needs: [check_image, image]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      (!inputs.rebuild_image || (needs.check_image.result == 'success' &&
+      needs.check_image.outputs.revision != '' && needs.image.result == 'success'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 210
+    permissions: *state
+    env: *deployment
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: source
+        with:
+          ref: ${{ needs.check_image.outputs.revision || 'refs/heads/main' }}
+          persist-credentials: false
+      # Recheck under the lock even on a failed-jobs rerun.
+      - uses: ./.github/actions/prepare
+        id: prepare
+        with:
+          operation: deploy
+      - name: Record deployment context
+        if: steps.prepare.outputs.allowed == 'true'
+        env:
+          STATUS: ${{ steps.prepare.outputs.status }}
+          REVISION: ${{ steps.source.outputs.commit }}
+        run: |
+          echo "STATUS=$STATUS" >> "$GITHUB_ENV"
+          echo "Deploying $REVISION from $STATUS" >> "$GITHUB_STEP_SUMMARY"
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
+        if: &deploy steps.prepare.outputs.allowed == 'true'
+        with:
+          version: '1.106.6'
+          oauth-client-id: ${{ vars.TS_CLIENT_ID }}
+          audience: ${{ vars.TS_AUDIENCE }}
+          tags: tag:ci
+      - uses: ./.github/actions/aws
+        if: *deploy
+      - name: Record a manual installation in progress
+        if: steps.prepare.outputs.allowed == 'true' && steps.prepare.outputs.status != 'enabled'
+        run: python3 .github/scripts/lifecycle.py start
+      - name: Issue temporary node enrollment key
+        id: node
+        if: *deploy
+        env:
+          TS_NODE_CLIENT_ID: ${{ vars.TS_NODE_CLIENT_ID }}
+          TS_NODE_AUDIENCE: ${{ vars.TS_NODE_AUDIENCE }}
+        run: python3 .github/scripts/tailscale_enrollment.py create
+      - name: Provision cluster
+        if: *deploy
+        timeout-minutes: 50
+        env:
+          BW_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
+          TF_VAR_tailscale_auth_key: ${{ steps.node.outputs.auth_key }}
+        run: python3 .github/scripts/terraform_apply.py apply cluster
+      - name: Revoke temporary key even if provisioning failed
+        if: always() && steps.node.outputs.key_id != ''
+        env:
+          TS_NODE_CLIENT_ID: ${{ vars.TS_NODE_CLIENT_ID }}
+          TS_NODE_AUDIENCE: ${{ vars.TS_NODE_AUDIENCE }}
+          TS_NODE_KEY_ID: ${{ steps.node.outputs.key_id }}
+        run: python3 .github/scripts/tailscale_enrollment.py revoke
+      - uses: ./.github/actions/pocket
+        if: *deploy
+        with:
+          mode: bootstrap
+          token: ${{ secrets.BWS_ACCESS_TOKEN }}
+          operator_ip: ${{ secrets.POCKET_OPERATOR_IP }}
+      - uses: ./.github/actions/aws
+        if: *deploy
+      - name: Install platform and start GitOps
+        timeout-minutes: 50
+        if: *deploy
+        env:
+          BW_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
+          TF_VAR_bitwarden_operator_access_token: ${{ secrets.BWS_OPERATOR_ACCESS_TOKEN }}
+        run: python3 .github/scripts/terraform_apply.py apply bootstrap
+      - uses: ./.github/actions/aws
+        if: *deploy
+      - name: Verify Pocket ID readiness and public access
+        timeout-minutes: 45
+        id: verify
+        if: *deploy
+        run: python3 .github/scripts/pocket_waf.py verify
+      - uses: ./.github/actions/aws
+        if: steps.verify.outputs.approved == 'true'
+      - name: Provision SSO for the approved installation
+        timeout-minutes: 35
+        if: steps.verify.outputs.approved == 'true'
+        env:
+          BW_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
+        run: python3 .github/scripts/terraform_apply.py apply identity
+      - name: Enable automatic deployment after manual installation
+        if: steps.prepare.outputs.allowed == 'true' && steps.prepare.outputs.status != 'enabled'
+        run: python3 .github/scripts/lifecycle.py enable

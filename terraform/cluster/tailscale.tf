@@ -1,14 +1,10 @@
 locals {
-  tailscale_nodes = merge(
-    { for key, host in module.cluster.tailscale_control_plane_magicdns_hosts : "control-plane:${key}" => {
+  tailscale_nodes = {
+    for key, host in module.cluster.tailscale_control_plane_magicdns_hosts : key => {
       host = host
       id   = module.cluster.control_planes[key].id
-    } },
-    { for key, host in module.cluster.tailscale_agent_magicdns_hosts : "agent:${key}" => {
-      host = host
-      id   = module.cluster.agents[key].id
-    } }
-  )
+    }
+  }
   tailscale_update = replace(file("${path.module}/update-tailscale.sh"), "\r\n", "\n")
 }
 
@@ -17,7 +13,6 @@ resource "terraform_data" "tailscale_version" {
   for_each = local.tailscale_nodes
 
   triggers_replace = [each.value.id, local.tailscale_node_version, sha256(local.tailscale_update)]
-  depends_on       = [terraform_data.cilium_tailscale_sysctl]
 
   connection {
     type        = "ssh"

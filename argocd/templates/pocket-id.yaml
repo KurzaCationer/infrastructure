@@ -1,0 +1,28 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: pocket-id
+  namespace: argocd
+spec:
+  project: default
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: pocket-id
+  syncPolicy:
+    automated:
+      enabled: true
+      prune: false
+      selfHeal: true
+    syncOptions:
+    - ServerSideApply=true
+    - SkipDryRunOnMissingResource=true
+  source:
+    repoURL: https://github.com/KurzaCationer/infrastructure.git
+    targetRevision: main
+    path: argocd/workloads/pocket-id
+    helm:
+      valuesObject:
+        organizationId: {{ required "Missing organization" .Values.organizationId | quote }}
+        host: {{ required "Missing host" .Values.pocketHost | quote }}
+        encryptionKeySecretId: {{ required "Missing encryption key" .Values.encryptionKeySecretId | quote }}
+        apiKeySecretId: {{ required "Missing API key" .Values.apiKeySecretId | quote }}

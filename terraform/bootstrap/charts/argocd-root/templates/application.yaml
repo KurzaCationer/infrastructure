@@ -3,8 +3,7 @@ kind: Application
 metadata:
   name: infrastructure
   namespace: argocd
-  finalizers:
-    - resources-finalizer.argocd.argoproj.io
+  finalizers: [resources-finalizer.argocd.argoproj.io]
 spec:
   project: default
   destination:
@@ -14,61 +13,17 @@ spec:
     repoURL: https://github.com/KurzaCationer/infrastructure.git
     targetRevision: main
     path: argocd
-    kustomize:
-      # Inject only values discovered by Terraform. Child apps and workloads
-      # remain owned by Git; no credential values pass through these patches.
-      patches:
-        - target:
-            kind: Application
-            name: pocket-id
-          patch: |
-            - op: add
-              path: /spec/source/kustomize
-              value:
-                patches:
-                  - target:
-                      kind: BitwardenSecret
-                    patch: |
-                      - op: replace
-                        path: /spec/organizationId
-                        value: {{ .Values.organizationId }}
-                      - op: replace
-                        path: /spec/map/0/bwSecretId
-                        value: {{ .Values.encryptionKeySecretId }}
-                      - op: replace
-                        path: /spec/map/1/bwSecretId
-                        value: {{ .Values.apiKeySecretId }}
-            - op: replace
-              path: /spec/syncPolicy/automated/enabled
-              value: true
-        - target:
-            kind: Application
-            name: public-ingress
-          patch: |
-            - op: add
-              path: /spec/source/kustomize
-              value:
-                patches:
-                  - target:
-                      kind: BitwardenSecret
-                    patch: |
-                      - op: replace
-                        path: /spec/organizationId
-                        value: {{ .Values.organizationId }}
-                  - target:
-                      kind: Gateway
-                      name: public
-                    patch: |
-                      - op: replace
-                        path: /metadata/annotations/external-dns.kubernetes.io~1target
-                        value: {{ .Values.publicIPv4 }}
+    helm:
+      valuesObject:
+        organizationId: {{ required "Missing organization" .Values.organizationId | quote }}
+        publicIPv4: {{ required "Missing ingress IP" .Values.publicIPv4 | quote }}
+        pocketHost: {{ required "Missing hostname" .Values.pocketHost | quote }}
+        encryptionKeySecretId: {{ required "Missing key ID" .Values.encryptionKeySecretId | quote }}
+        apiKeySecretId: {{ required "Missing API key ID" .Values.apiKeySecretId | quote }}
   syncPolicy:
     automated:
       prune: true
       selfHeal: true
     retry:
       limit: 5
-      backoff:
-        duration: 10s
-        factor: 2
-        maxDuration: 3m
+      backoff: {duration: 10s, factor: 2, maxDuration: 3m}
