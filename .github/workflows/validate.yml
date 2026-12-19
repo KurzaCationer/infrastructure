@@ -33,8 +33,21 @@ jobs:
       - name: Verify the image bundle and simulate daemon upgrades
         if: matrix.layer == 'cluster'
         run: |
+          terraform -chdir=terraform/modules/tailscale-node-upgrade fmt -check -recursive
+          terraform -chdir=terraform/modules/tailscale-node-upgrade init -backend=false -input=false
+          terraform -chdir=terraform/modules/tailscale-node-upgrade validate
+          terraform -chdir=terraform/modules/tailscale-node-upgrade test
           bash images/build.sh verify
-          bash terraform/cluster/tests/update-tailscale.sh
+          bash terraform/modules/tailscale-node-upgrade/tests/update-tailscale.sh
+      - name: Validate platform modules
+        if: matrix.layer == 'bootstrap'
+        run: |
+          for module in argocd bitwarden-operator tailscale-operator traefik; do
+            terraform -chdir="terraform/modules/$module" fmt -check -recursive
+            terraform -chdir="terraform/modules/$module" init -backend=false -input=false
+            terraform -chdir="terraform/modules/$module" validate
+            terraform -chdir="terraform/modules/$module" test
+          done
 
   manifests:
     env:

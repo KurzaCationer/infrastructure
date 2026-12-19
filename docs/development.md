@@ -11,8 +11,13 @@ for layer in cluster bootstrap identity; do
   terraform -chdir=terraform/$layer validate
   terraform -chdir=terraform/$layer test
 done
+for module in terraform/modules/*; do
+  terraform -chdir="$module" init -backend=false -input=false
+  terraform -chdir="$module" validate
+  terraform -chdir="$module" test
+done
 bash images/build.sh verify
-bash terraform/cluster/tests/update-tailscale.sh
+bash terraform/modules/tailscale-node-upgrade/tests/update-tailscale.sh
 python3 tests/check_manifests.py
 ```
 

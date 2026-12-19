@@ -56,9 +56,16 @@ run "fresh_credentials" {
     condition = (
       alltrue([for secret in kubernetes_secret_v1.bitwarden_auth : secret.data_wo_revision == 1]) &&
       toset([for secret in kubernetes_secret_v1.bitwarden_auth : secret.metadata[0].namespace]) ==
-      toset(["tailscale", "cert-manager", "external-dns", "external-dns-melanie", "pocket-id"])
+      toset(["tailscale", "cert-manager", "external-dns", "external-dns-melanie", "pocket-id"]) &&
+      output.argocd_url == "https://argocd.test.ts.net" &&
+      output.pocket_id.url == "https://${local.pocket_host}" &&
+      output.pocket_id.project_id == var.bitwarden_identity_project_id &&
+      module.traefik.namespace == "traefik" &&
+      module.bitwarden_operator.namespace == "sm-operator-system" &&
+      module.tailscale_operator.namespace == "tailscale" &&
+      module.argocd.namespace == "argocd"
     )
-    error_message = "Fresh bootstrap must initialize BWS auth in all five namespaces."
+    error_message = "Fresh bootstrap must initialize BWS auth in all five namespaces and wire all platform modules."
   }
 }
 
@@ -77,6 +84,22 @@ run "rotate_credentials" {
   }
 }
 
+run "invalid_state_bucket" {
+  command = plan
+  variables {
+    state_bucket = " "
+  }
+  expect_failures = [var.state_bucket]
+}
+
+run "null_aws_region" {
+  command = plan
+  variables {
+    aws_region = null
+  }
+  expect_failures = [var.aws_region]
+}
+
 run "invalid_organization" {
   command = plan
   variables {
@@ -91,6 +114,14 @@ run "null_organization" {
     bitwarden_organization_id = null
   }
   expect_failures = [var.bitwarden_organization_id]
+}
+
+run "null_identity_project" {
+  command = plan
+  variables {
+    bitwarden_identity_project_id = null
+  }
+  expect_failures = [var.bitwarden_identity_project_id]
 }
 
 run "invalid_domain" {
@@ -109,6 +140,54 @@ run "null_domain" {
   expect_failures = [var.tailscale_magicdns_domain]
 }
 
+run "null_operator_token" {
+  command = plan
+  variables {
+    bitwarden_operator_access_token = null
+  }
+  expect_failures = [var.bitwarden_operator_access_token]
+}
+
+run "invalid_token_revision" {
+  command = plan
+  variables {
+    bitwarden_operator_access_token_revision = 1.5
+  }
+  expect_failures = [var.bitwarden_operator_access_token_revision]
+}
+
+run "invalid_bitwarden_api_url" {
+  command = plan
+  variables {
+    bitwarden_api_url = "http://api.bitwarden.com"
+  }
+  expect_failures = [var.bitwarden_api_url]
+}
+
+run "null_bitwarden_identity_url" {
+  command = plan
+  variables {
+    bitwarden_identity_url = null
+  }
+  expect_failures = [var.bitwarden_identity_url]
+}
+
+run "null_operator_oauth_ids" {
+  command = plan
+  variables {
+    tailscale_operator_secret_ids = null
+  }
+  expect_failures = [var.tailscale_operator_secret_ids]
+}
+
+run "invalid_operator_oauth_id" {
+  command = plan
+  variables {
+    tailscale_operator_secret_ids = merge(var.tailscale_operator_secret_ids, { client_secret = "not-a-uuid" })
+  }
+  expect_failures = [var.tailscale_operator_secret_ids]
+}
+
 run "generated_identity_secrets" {
   command = apply
 
@@ -120,7 +199,10 @@ run "generated_identity_secrets" {
       !strcontains(helm_release.argocd_root.values[0], "mock-generated-encryption-key") &&
       !strcontains(helm_release.argocd_root.values[0], "mock-generated-provisioning-key") &&
       strcontains(helm_release.argocd_root.values[0], bitwarden-secrets_secret.pocket_id_encryption.id) &&
-      strcontains(helm_release.argocd_root.values[0], bitwarden-secrets_secret.pocket_id_api.id)
+      strcontains(helm_release.argocd_root.values[0], bitwarden-secrets_secret.pocket_id_api.id) &&
+      yamldecode(helm_release.argocd_root.values[0]).name == local.root_application_name &&
+      yamldecode(helm_release.argocd_root.values[0]).publicIPv4 == "192.0.2.10" &&
+      yamldecode(helm_release.argocd_root.values[0]).pocketHost == local.pocket_host
     )
     error_message = "Generate strong keys in Bitwarden and give Helm only their UUIDs."
   }

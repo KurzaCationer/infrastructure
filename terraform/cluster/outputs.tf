@@ -11,5 +11,5 @@ output "public_ingress_ipv4" {
 
 output "control_plane_hostname" {
   description = "Private MagicDNS hostname for SSH to the control-plane node."
-  value       = values(module.cluster.tailscale_control_plane_magicdns_hosts)[0]
+  value       = one(values(module.cluster.tailscale_control_plane_magicdns_hosts))
 }

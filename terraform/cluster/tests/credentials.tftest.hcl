@@ -1,4 +1,10 @@
-mock_provider "bitwarden-secrets" {}
+mock_provider "bitwarden-secrets" {
+  mock_data "bitwarden-secrets_secret" {
+    defaults = {
+      value = "mock-secret-value"
+    }
+  }
+}
 mock_provider "hcloud" {}
 
 override_module {
@@ -26,6 +32,52 @@ variables {
 
 run "valid_inputs" {
   command = plan
+
+  assert {
+    condition = (
+      output.public_ingress_ipv4 == "192.0.2.10" &&
+      output.control_plane_hostname == "node.test-tailnet.ts.net" &&
+      local.enabled_architectures == ["arm"]
+    )
+    error_message = "Cluster must export single-node outputs and select ARM for cax servers."
+  }
+
+  assert {
+    condition = (
+      local.tailscale_nodes["node"].id == "1" &&
+      local.tailscale_nodes["node"].host == "node.test-tailnet.ts.net" &&
+      module.tailscale_upgrade.node_keys == tolist(["node"]) &&
+      module.tailscale_upgrade.tailscale_version == local.tailscale_node_version
+    )
+    error_message = "Cluster must pass control-plane nodes and Tailscale version to tailscale_upgrade."
+  }
+
+  assert {
+    condition = (
+      toset([for r in local.cloudflare_firewall_rules : r.port]) == toset(["80", "443"]) &&
+      alltrue([
+        for r in local.cloudflare_firewall_rules :
+        r.direction == "in" &&
+        r.protocol == "tcp" &&
+        !contains(r.source_ips, "0.0.0.0/0") &&
+        !contains(r.source_ips, "::/0") &&
+        length(r.source_ips) == length(local.cloudflare_proxy_cidrs)
+      ])
+    )
+    error_message = "Cluster firewall rules must allow TCP 80 and 443 only from Cloudflare proxy CIDRs."
+  }
+}
+
+run "x86_server_architecture" {
+  command = plan
+  variables {
+    server_type = "cx22"
+  }
+
+  assert {
+    condition     = local.enabled_architectures == ["x86"]
+    error_message = "Non-cax server types must select x86 architecture."
+  }
 }
 
 run "malformed_token_id" {
@@ -60,6 +112,22 @@ run "null_credentials" {
   expect_failures = [var.bitwarden_secret_ids]
 }
 
+run "empty_auth_key" {
+  command = plan
+  variables {
+    tailscale_auth_key = "   "
+  }
+  expect_failures = [var.tailscale_auth_key]
+}
+
+run "null_auth_key" {
+  command = plan
+  variables {
+    tailscale_auth_key = null
+  }
+  expect_failures = [var.tailscale_auth_key]
+}
+
 run "invalid_suffix" {
   command = plan
   variables {
@@ -82,4 +150,28 @@ run "null_domain" {
     tailscale_magicdns_domain = null
   }
   expect_failures = [var.tailscale_magicdns_domain]
+}
+
+run "invalid_cluster_name" {
+  command = plan
+  variables {
+    cluster_name = "Bad_Cluster"
+  }
+  expect_failures = [var.cluster_name]
+}
+
+run "invalid_location" {
+  command = plan
+  variables {
+    location = "ash"
+  }
+  expect_failures = [var.location]
+}
+
+run "invalid_server_type" {
+  command = plan
+  variables {
+    server_type = "CAX 21"
+  }
+  expect_failures = [var.server_type]
 }

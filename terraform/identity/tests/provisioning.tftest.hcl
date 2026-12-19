@@ -60,6 +60,7 @@ run "provision_sso" {
     condition = (
       pocketid_client.argocd.client_id == "argocd" &&
       pocketid_client.argocd.callback_urls == tolist(["https://argocd.test.ts.net/auth/callback"]) &&
+      pocketid_client.argocd.launch_url == "https://argocd.test.ts.net" &&
       pocketid_client.argocd.pkce_enabled &&
       !pocketid_client.argocd.is_public &&
       pocketid_client.argocd.is_group_restricted &&
@@ -79,11 +80,18 @@ run "provision_sso" {
 
   assert {
     condition = (
+      kubernetes_config_map_v1_data.argocd_oidc.field_manager == "terraform-identity" &&
       toset(keys(kubernetes_config_map_v1_data.argocd_oidc.data)) == toset(["oidc.config"]) &&
       yamldecode(kubernetes_config_map_v1_data.argocd_oidc.data["oidc.config"]).clientSecret == "$argocd-pocket-id:client-secret" &&
-      yamldecode(kubernetes_config_map_v1_data.argocd_oidc.data["oidc.config"]).issuer == "https://auth.kurza.nl"
+      yamldecode(kubernetes_config_map_v1_data.argocd_oidc.data["oidc.config"]).issuer == "https://auth.kurza.nl" &&
+      yamldecode(kubernetes_config_map_v1_data.argocd_oidc.data["oidc.config"]).requestedScopes == ["openid", "profile", "email", "groups"] &&
+      yamldecode(kubernetes_config_map_v1_data.argocd_oidc.data["oidc.config"]).requestedIDTokenClaims == { groups = { essential = true } } &&
+      yamldecode(kubernetes_config_map_v1_data.argocd_oidc.data["oidc.config"]).enablePKCEAuthentication &&
+      output.argocd_group_id == pocketid_group.argocd_admins.id &&
+      output.argocd_client_id == "argocd" &&
+      output.argocd_issuer_url == "https://auth.kurza.nl"
     )
-    error_message = "Identity must own only oidc.config and reference the Secret instead of embedding its value."
+    error_message = "Identity must own only oidc.config, enable PKCE with groups claim, reference the Secret, and expose non-secret outputs."
   }
 }
 
@@ -97,4 +105,40 @@ run "repeat_plan" {
     )
     error_message = "A subsequent plan must reuse the client secret retained in state."
   }
+}
+
+run "reject_non_https_urls" {
+  command = plan
+
+  override_data {
+    target = data.terraform_remote_state.bootstrap
+    values = {
+      outputs = {
+        argocd_url = "http://argocd.test.ts.net"
+        pocket_id = {
+          url               = "https://auth.kurza.nl"
+          api_key_secret_id = "00000000-0000-0000-0000-000000000005"
+          project_id        = "00000000-0000-0000-0000-000000000006"
+        }
+      }
+    }
+  }
+
+  expect_failures = [pocketid_client.argocd]
+}
+
+run "reject_empty_state_bucket" {
+  command = plan
+  variables {
+    state_bucket = ""
+  }
+  expect_failures = [var.state_bucket]
+}
+
+run "reject_null_aws_region" {
+  command = plan
+  variables {
+    aws_region = null
+  }
+  expect_failures = [var.aws_region]
 }

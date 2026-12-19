@@ -13,6 +13,13 @@ resource "pocketid_client" "argocd" {
   is_group_restricted = true
   allowed_user_groups = [pocketid_group.argocd_admins.id]
   generate_secret     = true
+
+  lifecycle {
+    precondition {
+      condition     = startswith(local.argocd_url, "https://") && startswith(local.pocket_id.url, "https://")
+      error_message = "Argo CD and Pocket ID URLs from bootstrap state must use HTTPS."
+    }
+  }
 }
 
 resource "bitwarden-secrets_secret" "argocd_client" {

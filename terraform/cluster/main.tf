@@ -1,6 +1,14 @@
 locals {
   gateway_api_version    = "v1.6.3"
   tailscale_node_version = "1.106.6"
+  enabled_architectures  = startswith(var.server_type, "cax") ? ["arm"] : ["x86"]
+
+  tailscale_nodes = {
+    for key, host in module.cluster.tailscale_control_plane_magicdns_hosts : key => {
+      id   = tostring(module.cluster.control_planes[key].id)
+      host = host
+    }
+  }
 }
 
 module "cluster" {
@@ -16,7 +24,7 @@ module "cluster" {
   ssh_public_key  = trimspace(data.bitwarden-secrets_secret.ssh_public_key.value)
   ssh_private_key = data.bitwarden-secrets_secret.ssh_private_key.value
 
-  enabled_architectures = startswith(var.server_type, "cax") ? ["arm"] : ["x86"]
+  enabled_architectures = local.enabled_architectures
   network_region        = "eu-central"
 
   # Enroll before Terraform's first SSH connection, with no public SSH/API rule.
@@ -68,18 +76,19 @@ module "cluster" {
     }
   }
 
-  # These replace the module's single-node public defaults by protocol and port.
-  extra_firewall_rules = [for port in ["80", "443"] : {
-    description = "Cloudflare proxy only TCP ${port}"
-    direction   = "in"
-    protocol    = "tcp"
-    port        = port
-    source_ips  = local.cloudflare_proxy_cidrs
-  }]
+  extra_firewall_rules = local.cloudflare_firewall_rules
 
   # Keep this single-node cluster's upgrades manual.
   automatically_upgrade_os         = false
   automatically_upgrade_kubernetes = false
   create_kubeconfig                = false
   create_kustomization             = false
+}
+
+module "tailscale_upgrade" {
+  source = "../modules/tailscale-node-upgrade"
+
+  nodes             = local.tailscale_nodes
+  tailscale_version = local.tailscale_node_version
+  ssh_private_key   = data.bitwarden-secrets_secret.ssh_private_key.value
 }

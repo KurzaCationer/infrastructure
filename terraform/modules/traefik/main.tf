@@ -1,10 +1,10 @@
 resource "helm_release" "traefik" {
-  name             = "traefik"
-  namespace        = "traefik"
+  name             = var.release_name
+  namespace        = var.namespace
   create_namespace = true
   repository       = "https://traefik.github.io/charts"
   chart            = "traefik"
-  version          = "42.4.3"
+  version          = var.chart_version
   atomic           = true
   timeout          = 600
   values = [
@@ -13,7 +13,7 @@ resource "helm_release" "traefik" {
       providers = {
         kubernetesGateway = {
           statusAddress = {
-            ip      = data.terraform_remote_state.cluster.outputs.public_ingress_ipv4
+            ip      = var.public_ingress_ipv4
             service = { enabled = false }
           }
         }

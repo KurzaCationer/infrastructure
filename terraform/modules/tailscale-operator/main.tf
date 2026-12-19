@@ -1,46 +1,26 @@
-resource "helm_release" "bitwarden_operator" {
-  name             = "sm-operator"
-  namespace        = "sm-operator-system"
-  create_namespace = true
-  repository       = "https://charts.bitwarden.com"
-  chart            = "sm-operator"
-  version          = "2.0.3"
-  atomic           = true
-  timeout          = 600
-
-  values = [yamlencode({
-    settings = {
-      cloudRegion           = ""
-      bwApiUrlOverride      = var.bitwarden_api_url
-      bwIdentityUrlOverride = var.bitwarden_identity_url
-    }
-  })]
-}
-
 # Only UUIDs and Secret references enter this release. The Bitwarden operator
 # fetches the credential values directly and owns the resulting operator-oauth.
 resource "helm_release" "tailscale_credentials" {
   name      = "tailscale-credentials"
-  namespace = kubernetes_namespace_v1.platform["tailscale"].metadata[0].name
+  namespace = var.namespace
   chart     = "${path.module}/charts/tailscale-credentials"
   atomic    = true
   timeout   = 600
 
   values = [yamlencode({
     organizationId = var.bitwarden_organization_id
-    clientId       = var.tailscale_operator_secret_ids.client_id
-    clientSecret   = var.tailscale_operator_secret_ids.client_secret
+    clientId       = var.oauth_secret_ids.client_id
+    clientSecret   = var.oauth_secret_ids.client_secret
+    authSecretName = var.auth_secret_name
   })]
-
-  depends_on = [helm_release.bitwarden_operator, kubernetes_secret_v1.bitwarden_auth]
 }
 
 resource "helm_release" "tailscale_operator" {
   name       = "tailscale-operator"
-  namespace  = kubernetes_namespace_v1.platform["tailscale"].metadata[0].name
+  namespace  = var.namespace
   repository = "https://pkgs.tailscale.com/helmcharts"
   chart      = "tailscale-operator"
-  version    = "1.106.6"
+  version    = var.chart_version
   atomic     = true
   timeout    = 600
 
@@ -52,11 +32,11 @@ resource "helm_release" "tailscale_operator" {
       }
     }
     operatorConfig = {
-      hostname    = "kurza-k8s-operator"
-      defaultTags = ["tag:kurza-k8s-operator"]
+      hostname    = var.operator_hostname
+      defaultTags = var.operator_tags
     }
     proxyConfig = {
-      defaultTags = "tag:kurza-k8s-proxy"
+      defaultTags = var.proxy_default_tags
     }
     apiServerProxyConfig = {
       mode = "false"

@@ -58,14 +58,14 @@ Keep raw state, journals, identity details and sign-in links private.
    The workflow suppresses provider output. A successful apply alone cannot
    identify the SSH server. If evidence is missing, record that as unverified.
 3. After the fresh cluster apply, run `terraform -chdir=terraform/cluster state list`.
-   Check for `initial_readiness`, and `terraform_data.tailscale_version` on the new node. Verify
+   Check for `initial_readiness`, and `module.tailscale_upgrade.terraform_data.tailscale_version` on the new node. Verify
    `tailscale version --daemon` matches the pin in
    [main.tf](../terraform/cluster/main.tf).
 4. Verify the operator login above and run the probe below. Repeat it with
    the original invocation ID on the **same node** after an actual
    [daemon update](development.md#dependency-updates). Check the journal for
    the restart and the runner's new session from the second `remote-exec` in
-   [tailscale.tf](../terraform/cluster/tailscale.tf). An already healthy
+   [tailscale-node-upgrade/main.tf](../terraform/modules/tailscale-node-upgrade/main.tf). An already healthy
    install skips the restart. Leave this check pending in that case.
 5. Test a known unauthorized identity in both network and SSH policy tests.
    From a tailnet device approved for this test but outside the allowed

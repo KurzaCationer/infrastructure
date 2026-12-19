@@ -46,6 +46,12 @@ def render(*command):
     return resources
 
 
+def iter_resources(module):
+    yield from module.get("resources", [])
+    for child in module.get("child_modules", []):
+        yield from iter_resources(child)
+
+
 def bootstrap_state():
     # Keep verbose test state out of CI logs. Never read a live backend.
     fixture = Path("tests/credentials.tftest.hcl")
@@ -63,7 +69,7 @@ def bootstrap_state():
         event = json.loads(line)
         if event["type"] == "test_state" and event["@testrun"] == "fresh_credentials":
             state = event["test_state"]
-            releases = {r["name"]: r["values"] for r in state["root_module"]["resources"]
+            releases = {r["name"]: r["values"] for r in iter_resources(state["root_module"])
                         if r["type"] == "helm_release"}
             return releases, state["outputs"]
     raise ValueError("Missing fresh_credentials mock state")
@@ -78,7 +84,7 @@ def render_release(release):
             require(re.fullmatch(r"\d+\.\d+\.\d+", release["version"]), "Expected a pinned chart")
             options.extend(["--repo", release["repository"], "--version", release["version"]])
         else:
-            chart = str(BOOTSTRAP / chart)
+            chart = str((BOOTSTRAP / chart).resolve())
         for index, values in enumerate(release["values"]):
             path = Path(directory) / f"{index}.yaml"
             path.write_text(values, encoding="utf-8")

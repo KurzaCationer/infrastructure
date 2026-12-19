@@ -1,11 +1,7 @@
 # Only namespace names and opt-in labels belong here. cert-manager is owned by kube-hetzner.
 resource "kubernetes_namespace_v1" "platform" {
-  for_each = {
-    tailscale            = {}
-    external-dns         = {}
-    external-dns-melanie = {}
-    showcase-portfolio   = { "infrastructure.melanievandegraaf.nl/public-ingress" = "true" }
-  }
+  for_each = local.platform_namespaces
+
   metadata {
     name   = each.key
     labels = each.value

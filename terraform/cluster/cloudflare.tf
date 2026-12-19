@@ -11,4 +11,13 @@ locals {
     "2400:cb00::/32", "2606:4700::/32", "2803:f800::/32",
     "2405:b500::/32", "2405:8100::/32", "2a06:98c0::/29", "2c0f:f248::/32",
   ]
+
+  # These replace the module's single-node public defaults by protocol and port.
+  cloudflare_firewall_rules = [for port in ["80", "443"] : {
+    description = "Cloudflare proxy only TCP ${port}"
+    direction   = "in"
+    protocol    = "tcp"
+    port        = port
+    source_ips  = local.cloudflare_proxy_cidrs
+  }]
 }

@@ -1,6 +1,27 @@
+locals {
+  uuid_pattern            = "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+  magicdns_domain_pattern = "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.ts\\.net$"
+  https_url_pattern       = "^https://[a-zA-Z0-9.-]+(:[0-9]+)?(/[^\\s]*)?$"
+}
+
 variable "state_bucket" {
   description = "Existing S3 bucket containing the cluster and bootstrap states."
   type        = string
+
+  validation {
+    condition     = var.state_bucket != null && trimspace(var.state_bucket) != ""
+    error_message = "Provide a non-empty S3 state bucket name."
+  }
+}
+
+variable "aws_region" {
+  description = "AWS region of the existing state bucket."
+  type        = string
+
+  validation {
+    condition     = var.aws_region != null && trimspace(var.aws_region) != ""
+    error_message = "Provide a non-empty AWS region for the state bucket."
+  }
 }
 
 variable "bitwarden_identity_project_id" {
@@ -8,14 +29,9 @@ variable "bitwarden_identity_project_id" {
   type        = string
 
   validation {
-    condition     = can(regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", var.bitwarden_identity_project_id))
+    condition     = var.bitwarden_identity_project_id != null && can(regex(local.uuid_pattern, var.bitwarden_identity_project_id))
     error_message = "Provide the Bitwarden project UUID for identity secrets."
   }
-}
-
-variable "aws_region" {
-  description = "AWS region of the existing state bucket."
-  type        = string
 }
 
 variable "tailscale_magicdns_domain" {
@@ -23,7 +39,7 @@ variable "tailscale_magicdns_domain" {
   type        = string
 
   validation {
-    condition     = can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.ts\\.net$", var.tailscale_magicdns_domain))
+    condition     = var.tailscale_magicdns_domain != null && can(regex(local.magicdns_domain_pattern, var.tailscale_magicdns_domain))
     error_message = "Provide the tailnet domain, for example example-tailnet.ts.net."
   }
 }
@@ -33,7 +49,7 @@ variable "bitwarden_organization_id" {
   type        = string
 
   validation {
-    condition     = can(regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", var.bitwarden_organization_id))
+    condition     = var.bitwarden_organization_id != null && can(regex(local.uuid_pattern, var.bitwarden_organization_id))
     error_message = "Provide the Bitwarden organization UUID for the secrets operator."
   }
 }
@@ -45,7 +61,7 @@ variable "bitwarden_operator_access_token" {
   ephemeral   = true
 
   validation {
-    condition     = trimspace(var.bitwarden_operator_access_token) != ""
+    condition     = var.bitwarden_operator_access_token != null && trimspace(var.bitwarden_operator_access_token) != ""
     error_message = "Provide the Bitwarden operator machine token."
   }
 }
@@ -56,7 +72,7 @@ variable "bitwarden_operator_access_token_revision" {
   default     = 1
 
   validation {
-    condition     = var.bitwarden_operator_access_token_revision >= 1 && floor(var.bitwarden_operator_access_token_revision) == var.bitwarden_operator_access_token_revision
+    condition     = var.bitwarden_operator_access_token_revision != null && var.bitwarden_operator_access_token_revision >= 1 && floor(var.bitwarden_operator_access_token_revision) == var.bitwarden_operator_access_token_revision
     error_message = "The token revision must be a positive integer."
   }
 }
@@ -65,12 +81,22 @@ variable "bitwarden_api_url" {
   description = "Bitwarden API endpoint (US, EU, or self-hosted)."
   type        = string
   default     = "https://api.bitwarden.com"
+
+  validation {
+    condition     = var.bitwarden_api_url != null && can(regex(local.https_url_pattern, var.bitwarden_api_url))
+    error_message = "Provide an HTTPS Bitwarden API URL."
+  }
 }
 
 variable "bitwarden_identity_url" {
   description = "Bitwarden identity endpoint matching the API endpoint."
   type        = string
   default     = "https://identity.bitwarden.com"
+
+  validation {
+    condition     = var.bitwarden_identity_url != null && can(regex(local.https_url_pattern, var.bitwarden_identity_url))
+    error_message = "Provide an HTTPS Bitwarden identity URL."
+  }
 }
 
 variable "tailscale_operator_secret_ids" {
@@ -81,10 +107,13 @@ variable "tailscale_operator_secret_ids" {
   })
 
   validation {
-    condition = alltrue([
-      for id in values(var.tailscale_operator_secret_ids) :
-      can(regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", id))
+    condition = var.tailscale_operator_secret_ids == null ? false : alltrue([
+      for id in values(var.tailscale_operator_secret_ids) : id != null && can(regex(local.uuid_pattern, id))
     ])
-    error_message = "Provide Bitwarden UUIDs for both OAuth credential secrets."
+    # Report only field names, even if a credential was pasted instead of its UUID.
+    error_message = var.tailscale_operator_secret_ids == null ? "Provide Bitwarden UUIDs for both OAuth credential secrets." : format(
+      "Provide Bitwarden secret UUIDs for %s.",
+      join(", ", [for name, id in var.tailscale_operator_secret_ids : name if !(id != null && can(regex(local.uuid_pattern, id)))])
+    )
   }
 }

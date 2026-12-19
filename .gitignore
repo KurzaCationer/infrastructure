@@ -14,7 +14,8 @@ override.tf.json
 .env
 .env.*
 __pycache__/
-# Commit .terraform.lock.hcl when providers are added.
+# Commit .terraform.lock.hcl for root modules only, never child modules.
+terraform/modules/**/.terraform.lock.hcl
 **/.idea/*
 *.age
 *.kubeconfig
