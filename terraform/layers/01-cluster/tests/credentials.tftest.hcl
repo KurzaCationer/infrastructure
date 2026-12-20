@@ -135,3 +135,30 @@ run "invalid_server_type" {
   variables { server_type = "CAX 21" }
   expect_failures = [var.server_type]
 }
+
+run "test_ephemeral_requires_ci_flag" {
+  command = plan
+  variables {
+    profile = "test-ephemeral"
+  }
+  expect_failures = [var.allow_test_ephemeral_apply]
+}
+
+run "test_ephemeral_profile" {
+  command = plan
+  variables {
+    profile                    = "test-ephemeral"
+    allow_test_ephemeral_apply = true
+  }
+
+  assert {
+    condition = (
+      local.effective_parameter_prefix == "/kurza-recovery-test" &&
+      local.effective_cluster_name == "kurza-recovery-test" &&
+      output.cluster_name == "kurza-recovery-test" &&
+      output.location == "nbg1" &&
+      local.profile_data.tailscale.nodeTag == "tag:kurza-test-cluster"
+    )
+    error_message = "test-ephemeral cluster profile must isolate prefix, cluster name, and Tailscale node tag."
+  }
+}

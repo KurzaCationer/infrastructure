@@ -24,9 +24,11 @@ spec:
     - ServerSideApply=true
     - SkipDryRunOnMissingResource=true
   source:
-    repoURL: https://github.com/KurzaCationer/infrastructure.git
-    targetRevision: main
+    repoURL: {{ include "root.repoUrl" . | quote }}
+    targetRevision: {{ include "root.targetRevision" . | quote }}
     path: argocd/charts/public-ingress
     helm:
       valuesObject:
         publicIPv4: {{ required "Missing IP" .Values.publicIPv4 | quote }}
+        acmeEmail: {{ include "root.acmeEmail" . | quote }}
+        accounts: {{ include "root.accountsJson" . | fromJson | toYaml | nindent 10 }}

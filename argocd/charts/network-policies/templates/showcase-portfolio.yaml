@@ -1,3 +1,4 @@
+{{- if ne .Values.includeShowcase false }}
 # Owned outside the showcase AppProject so application maintainers cannot
 # weaken or remove isolation from shared services and private networks.
 apiVersion: networking.k8s.io/v1
@@ -39,3 +40,4 @@ spec:
           port: 80
         - protocol: TCP
           port: 443
+{{- end }}

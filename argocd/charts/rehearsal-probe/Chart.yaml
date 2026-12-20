@@ -1,0 +1,5 @@
+apiVersion: v2
+name: rehearsal-probe
+description: Ephemeral single-zone HTTP ingress probe for recovery rehearsals
+type: application
+version: 0.1.0

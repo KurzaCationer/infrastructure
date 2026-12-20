@@ -133,13 +133,59 @@ run "generated_identity_secrets" {
       random_password.pocket_id_api.length == 64 &&
       !strcontains(helm_release.argocd_root.values[0], "mock-generated-encryption-key") &&
       !strcontains(helm_release.argocd_root.values[0], "mock-generated-provisioning-key") &&
-      yamldecode(helm_release.argocd_root.values[0]).applications.infrastructure.source.helm.valuesObject == {
-        publicIPv4                 = "192.0.2.10"
-        encryptionKeyParameterName = aws_ssm_parameter.pocket_id_encryption.name
-        apiKeyParameterName        = aws_ssm_parameter.pocket_id_api.name
-        argocdUrl                  = "https://argocd.test.ts.net"
-      }
+      yamldecode(helm_release.argocd_root.values[0]).applications.infrastructure.source.helm.valuesObject.publicIPv4 == "192.0.2.10" &&
+      yamldecode(helm_release.argocd_root.values[0]).applications.infrastructure.source.helm.valuesObject.encryptionKeyParameterName == aws_ssm_parameter.pocket_id_encryption.name &&
+      yamldecode(helm_release.argocd_root.values[0]).applications.infrastructure.source.helm.valuesObject.apiKeyParameterName == aws_ssm_parameter.pocket_id_api.name &&
+      yamldecode(helm_release.argocd_root.values[0]).applications.infrastructure.source.helm.valuesObject.argocdUrl == "https://argocd.test.ts.net" &&
+      yamldecode(helm_release.argocd_root.values[0]).applications.infrastructure.source.helm.valuesObject.targetRevision == "main" &&
+      yamldecode(helm_release.argocd_root.values[0]).applications.infrastructure.source.helm.valuesObject.singleZone == false &&
+      yamldecode(helm_release.argocd_root.values[0]).applications.infrastructure.source.helm.valuesObject.pocketHost == "auth.kurza.nl"
     )
-    error_message = "Generate strong keys in SSM Standard tier and pass only the 4 dynamic values to argocd-apps."
+    error_message = "Generate strong keys in SSM Standard tier and pass profile values to argocd-apps."
+  }
+}
+
+run "test_ephemeral_requires_ci_flag" {
+  command = plan
+  variables {
+    profile         = "test-ephemeral"
+    target_revision = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+  expect_failures = [var.allow_test_ephemeral_apply]
+}
+
+run "test_ephemeral_requires_sha_revision" {
+  command = plan
+  variables {
+    profile                    = "test-ephemeral"
+    allow_test_ephemeral_apply = true
+    target_revision            = "main"
+  }
+  expect_failures = [var.target_revision]
+}
+
+run "test_ephemeral_profile" {
+  command = apply
+  variables {
+    profile                    = "test-ephemeral"
+    allow_test_ephemeral_apply = true
+    target_revision            = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+
+  assert {
+    condition = (
+      output.argocd_url == "https://argocd-rebuild.test.ts.net" &&
+      output.pocket_id.url == "https://auth.kurza.click" &&
+      output.pocket_id.api_key_parameter_name == "/kurza-recovery-test/identity/pocket-id-provisioning-api-key" &&
+      output.pocket_id.encryption_key_parameter_name == "/kurza-recovery-test/identity/pocket-id-encryption-key" &&
+      !contains(keys(kubernetes_namespace_v1.platform), "external-dns-melanie") &&
+      !contains(keys(kubernetes_namespace_v1.platform), "showcase-portfolio") &&
+      contains(keys(kubernetes_namespace_v1.platform), "rehearsal-probe") &&
+      kubernetes_namespace_v1.pocket_id.metadata[0].labels["infrastructure.kurza.click/public-ingress"] == "true" &&
+      yamldecode(helm_release.argocd_root.values[0]).applications.infrastructure.source.targetRevision == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" &&
+      yamldecode(helm_release.argocd_root.values[0]).applications.infrastructure.source.helm.valuesObject.singleZone == true &&
+      yamldecode(helm_release.argocd_root.values[0]).applications.infrastructure.source.helm.valuesObject.probeHost == "test.kurza.click"
+    )
+    error_message = "test-ephemeral bootstrap must isolate domains, prefix, namespaces, Tailscale service, and pin targetRevision SHA."
   }
 }

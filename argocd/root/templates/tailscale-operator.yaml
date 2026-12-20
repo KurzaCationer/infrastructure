@@ -25,6 +25,8 @@ spec:
     - ServerSideApply=true
     - SkipDryRunOnMissingResource=true
   sources:
+  {{- $ts := include "root.tailscaleJson" . | fromJson }}
+  {{- $prefix := include "root.parameterPrefix" . }}
   - repoURL: https://pkgs.tailscale.com/helmcharts
     chart: tailscale-operator
     targetRevision: 1.106.6
@@ -32,9 +34,25 @@ spec:
       releaseName: tailscale-operator
       valueFiles:
       - $values/argocd/values/tailscale-operator.yaml
-  - repoURL: https://github.com/KurzaCationer/infrastructure.git
-    targetRevision: main
+      valuesObject:
+        operatorConfig:
+          hostname: {{ $ts.operatorHostname | quote }}
+          defaultTags:
+          - {{ $ts.operatorTag | quote }}
+        proxyConfig:
+          defaultTags: {{ $ts.proxyTag | quote }}
+  - repoURL: {{ include "root.repoUrl" . | quote }}
+    targetRevision: {{ include "root.targetRevision" . | quote }}
     path: argocd/charts/tailscale-operator
-  - repoURL: https://github.com/KurzaCationer/infrastructure.git
-    targetRevision: main
+    helm:
+      valuesObject:
+        clientIdParameterName: {{ printf "%s/networking/tailscale-operator-client-id" $prefix | quote }}
+        clientSecretParameterName: {{ printf "%s/networking/tailscale-operator-client-secret" $prefix | quote }}
+        proxyTag: {{ $ts.proxyTag | quote }}
+        ingressTag: {{ $ts.ingressTag | quote }}
+        proxyGroup: {{ $ts.proxyGroup | quote }}
+        ingressName: {{ $ts.ingressName | quote }}
+        serviceHost: {{ $ts.serviceHost | quote }}
+  - repoURL: {{ include "root.repoUrl" . | quote }}
+    targetRevision: {{ include "root.targetRevision" . | quote }}
     ref: values

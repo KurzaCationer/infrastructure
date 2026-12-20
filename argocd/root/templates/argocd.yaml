@@ -29,6 +29,6 @@ spec:
         configs:
           cm:
             url: {{ required "Missing Argo CD URL" .Values.argocdUrl | quote }}
-  - repoURL: https://github.com/KurzaCationer/infrastructure.git
-    targetRevision: main
+  - repoURL: {{ include "root.repoUrl" . | quote }}
+    targetRevision: {{ include "root.targetRevision" . | quote }}
     ref: values

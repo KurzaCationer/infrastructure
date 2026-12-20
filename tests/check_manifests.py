@@ -55,7 +55,7 @@ def iter_resources(module):
         yield from iter_resources(child)
 
 
-def bootstrap_state():
+def bootstrap_state(run_name="fresh_credentials"):
     # Keep verbose test state out of CI logs. Never read a live backend.
     fixture = Path("tests/credentials.tftest.hcl")
     result = subprocess.run(
@@ -68,14 +68,19 @@ def bootstrap_state():
                   if event["type"] == "diagnostic" and event["diagnostic"]["severity"] == "error"]
         reason = "; ".join(errors) or f"Run terraform test in {BOOTSTRAP}"
         raise ValueError(f"Mock bootstrap failed. {reason}")
+    states = {}
     for line in result.stdout.splitlines():
         event = json.loads(line)
-        if event["type"] == "test_state" and event["@testrun"] == "fresh_credentials":
+        if event["type"] == "test_state":
             state = event["test_state"]
             releases = {r["name"]: r["values"] for r in iter_resources(state["root_module"])
                         if r["type"] == "helm_release"}
-            return releases, state["outputs"]
-    raise ValueError("Missing fresh_credentials mock state")
+            states[event["@testrun"]] = (releases, state["outputs"])
+    if run_name is None:
+        return states
+    if run_name not in states:
+        raise ValueError(f"Missing {run_name} mock state")
+    return states[run_name]
 
 
 def lint(chart, *options):
@@ -350,9 +355,155 @@ def check_tailscale_operator(apps, ts_chart, ts_platform):
             "Unexpected Argo CD Tailscale Ingress")
 
 
+def check_legacy_migration(argocd_url):
+    """Ensure argocd/root renders identically with the live cluster's legacy 4-key valuesObject."""
+    legacy_values = {
+        "publicIPv4": PUBLIC_IP,
+        "encryptionKeyParameterName": POCKET_KEYS["encryption-key"],
+        "apiKeyParameterName": POCKET_KEYS["api-key"],
+        "argocdUrl": argocd_url,
+    }
+    apps = render_release({
+        "name": "infrastructure",
+        "namespace": "argocd",
+        "chart": str(Path("argocd/root").resolve()),
+        "values": [yaml.safe_dump(legacy_values)],
+    })
+    app_names = {a["metadata"]["name"] for a in apps if a["kind"] == "Application"}
+    require("external-dns-melanie" in app_names, "Legacy migration dropped external-dns-melanie")
+    require("showcase-portfolio" in app_names, "Legacy migration dropped showcase-portfolio")
+    require("rehearsal-probe" not in app_names, "Legacy migration must not include rehearsal-probe")
+    one(apps, "AppProject", "showcase")
+    for app in apps:
+        if app["kind"] != "Application":
+            continue
+        spec = app["spec"]
+        for source in spec.get("sources", [spec.get("source", {})]):
+            if "KurzaCationer/infrastructure" in source.get("repoURL", ""):
+                require(source.get("targetRevision") == "main",
+                        f"Legacy migration Application {app['metadata']['name']} must target main")
+
+    ingress = children(apps, "public-ingress")
+    check_ingress(ingress)
+    listeners = one(ingress, "Gateway", "public")["spec"]["listeners"]
+    https_listeners = [item for item in listeners if item["protocol"] == "HTTPS"]
+    certs = [r for r in ingress if r["kind"] == "Certificate"]
+    issuers = [r for r in ingress if r["kind"] == "ClusterIssuer"]
+    dns_secrets = [r for r in ingress if r["kind"] == "ExternalSecret"]
+    require(len(https_listeners) == 6, f"Expected 6 HTTPS listeners during migration, got {len(https_listeners)}")
+    require(len(certs) == 3, f"Expected 3 Certificates during migration, got {len(certs)}")
+    require(len(issuers) == 2, f"Expected 2 ClusterIssuers during migration, got {len(issuers)}")
+    require(len(dns_secrets) == 4, f"Expected 4 DNS ExternalSecrets during migration, got {len(dns_secrets)}")
+
+    policies = children(apps, "network-policies")
+    check_network_policies(policies)
+    pocket = children(apps, "pocket-id")
+    require(mappings(pocket, "pocket-id", "pocket-id") == POCKET_KEYS, "Legacy migration swapped Pocket ID keys")
+    require(one(pocket, "HTTPRoute", "pocket-id")["spec"]["hostnames"] == ["auth.kurza.nl"],
+            "Legacy migration changed Pocket ID hostname")
+    eso_store = children(apps, "external-secrets-store")
+    ts_platform = children(apps, "tailscale-operator")
+    rendered = render_charts(apps)
+    check_external_secrets(apps, rendered["external-secrets"], eso_store)
+    check_tailscale_operator(apps, rendered["tailscale-operator"], ts_platform)
+    check_traefik(rendered["traefik"])
+    check_argocd_self_managed(apps, rendered["argocd"], argocd_url)
+
+
+def check_test_ephemeral(releases, outputs):
+    sha = "a" * 40
+    root = render_release(releases["argocd_root"])
+    apps = children(root, "infrastructure")
+    app_names = {a["metadata"]["name"] for a in apps if a["kind"] == "Application"}
+    require("external-dns-melanie" not in app_names, "test-ephemeral must omit external-dns-melanie")
+    require("showcase-portfolio" not in app_names, "test-ephemeral must omit showcase-portfolio")
+    require(not any(a["kind"] == "AppProject" and a["metadata"]["name"] == "showcase" for a in apps),
+            "test-ephemeral must omit showcase AppProject")
+    require("rehearsal-probe" in app_names, "test-ephemeral must include rehearsal-probe")
+
+    for app in apps:
+        if app["kind"] != "Application":
+            continue
+        spec = app["spec"]
+        for source in spec.get("sources", [spec.get("source", {})]):
+            if "KurzaCationer/infrastructure" in source.get("repoURL", ""):
+                require(source.get("targetRevision") == sha,
+                        f"test-ephemeral Application {app['metadata']['name']} must pin targetRevision to SHA")
+
+    policies = children(apps, "network-policies")
+    require(not any(o["kind"] == "NetworkPolicy" and o["metadata"]["name"] == "showcase-portfolio-isolation"
+                    for o in policies),
+            "test-ephemeral must omit showcase-portfolio-isolation NetworkPolicy")
+
+    pocket = children(apps, "pocket-id")
+    require(mappings(pocket, "pocket-id", "pocket-id") == {
+        "encryption-key": "/kurza-recovery-test/identity/pocket-id-encryption-key",
+        "api-key": "/kurza-recovery-test/identity/pocket-id-provisioning-api-key",
+    }, "Unexpected test-ephemeral Pocket ID SSM mappings")
+    route = one(pocket, "HTTPRoute", "pocket-id")
+    require(route["spec"]["hostnames"] == ["auth.kurza.click"]
+            and route["spec"]["parentRefs"][0]["sectionName"] == "kurza-click-https"
+            and route["metadata"]["labels"].get("infrastructure.kurza.click/public-dns") == "true",
+            "Unexpected test-ephemeral Pocket ID HTTPRoute")
+
+    probe = children(apps, "rehearsal-probe")
+    probe_route = one(probe, "HTTPRoute", "rehearsal-probe")
+    require(probe_route["spec"]["hostnames"] == ["test.kurza.click"]
+            and probe_route["spec"]["parentRefs"][0]["sectionName"] == "kurza-click-https"
+            and probe_route["metadata"]["labels"].get("infrastructure.kurza.click/public-dns") == "true",
+            "Unexpected test-ephemeral probe HTTPRoute")
+    one(probe, "NetworkPolicy", "rehearsal-probe-ingress")
+
+    ingress = children(apps, "public-ingress")
+    listeners = {item["name"]: item for item in one(ingress, "Gateway", "public")["spec"]["listeners"]}
+    require(set(listeners) == {"http", "kurza-click-root-https", "kurza-click-https"},
+            f"Unexpected test-ephemeral Gateway listeners: {sorted(listeners)}")
+    token = mappings(ingress, "external-dns", "cloudflare-api-token")
+    require(token == {"api-token": "/kurza-recovery-test/networking/cloudflare-external-dns-token"},
+            "Unexpected test-ephemeral ExternalDNS token parameter")
+
+    eso_store = children(apps, "external-secrets-store")
+    store = one(eso_store, "ClusterSecretStore", "aws-ssm")
+    require(set(store["spec"]["conditions"][0]["namespaces"]) == {"tailscale", "external-dns", "pocket-id", "cert-manager"},
+            "test-ephemeral ClusterSecretStore must allowlist only the 4 single-zone namespaces")
+
+    ts_platform = children(apps, "tailscale-operator")
+    oauth = mappings(ts_platform, "tailscale", "operator-oauth")
+    require(all(v.startswith("/kurza-recovery-test/networking/") for v in oauth.values()),
+            "test-ephemeral Tailscale OAuth must use /kurza-recovery-test/networking/")
+    proxy_group = one(ts_platform, "ProxyGroup", "argocd-rebuild-ingress")
+    require(proxy_group["spec"]["tags"] == ["tag:kurza-test-k8s-proxy"], "Unexpected test-ephemeral ProxyGroup tag")
+    ts_ing = one(ts_platform, "Ingress", "argocd-rebuild")
+    require(ts_ing["metadata"]["annotations"]["tailscale.com/proxy-group"] == "argocd-rebuild-ingress"
+            and ts_ing["metadata"]["annotations"]["tailscale.com/tags"] == "tag:kurza-test-argocd"
+            and ts_ing["spec"]["tls"][0]["hosts"] == ["argocd-rebuild"],
+            "Unexpected test-ephemeral Tailscale Ingress")
+
+    rendered_text = yaml.safe_dump_all([
+        *apps, *policies, *pocket, *probe, *ingress, *eso_store, *ts_platform
+    ])
+    for forbidden in (
+        "kurza.nl",
+        "dylannas.nl",
+        "melanievandegraaf.nl",
+        "/kurza-infrastructure",
+        "tag:kurza-cluster",
+        "tag:kurza-k8s-proxy",
+        "tag:kurza-argocd",
+        "kurza-k8s-operator",
+        "showcase-portfolio",
+        "external-dns-melanie",
+    ):
+        # Allow mail@kurza.nl notification email only (not routed DNS domains).
+        scrubbed = rendered_text.replace("mail@kurza.nl", "")
+        require(forbidden not in scrubbed, f"Production identifier '{forbidden}' leaked into test-ephemeral manifests")
+    require(outputs["argocd_url"]["value"] == "https://argocd-rebuild.test.ts.net", "Unexpected test-ephemeral argocd_url")
+
+
 def main():
     check_chart_layout()
-    releases, outputs = bootstrap_state()
+    states = bootstrap_state(run_name=None)
+    releases, outputs = states["fresh_credentials"]
     argo = render_release(releases["argocd"])
     require(one(argo, "ConfigMap", "argocd-cm")["data"]["url"] == outputs["argocd_url"]["value"],
             "Argo CD URL override missing")
@@ -400,6 +551,9 @@ def main():
     check_tailscale_operator(apps, rendered["tailscale-operator"], ts_platform)
     check_traefik(rendered["traefik"])
     check_argocd_self_managed(apps, rendered["argocd"], outputs["argocd_url"]["value"])
+    check_legacy_migration(outputs["argocd_url"]["value"])
+    test_releases, test_outputs = states["test_ephemeral_profile"]
+    check_test_ephemeral(test_releases, test_outputs)
 
 
 if __name__ == "__main__":

@@ -25,6 +25,21 @@ spec:
       releaseName: external-dns
       valueFiles:
       - $values/argocd/values/external-dns.yaml
-  - repoURL: https://github.com/KurzaCationer/infrastructure.git
-    targetRevision: main
+      valuesObject:
+        {{- $accounts := include "root.accountsJson" . | fromJson }}
+        {{- $acct := index $accounts "external-dns" }}
+        labelFilter: {{ printf "%s=true" $acct.dnsLabel | quote }}
+        domainFilters:
+        {{- range $acct.zones }}
+        - {{ .name | quote }}
+        {{- end }}
+        txtOwnerId: {{ $acct.txtOwnerId | quote }}
+        env:
+        - name: CF_API_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: cloudflare-api-token
+              key: {{ $acct.tokenKey | quote }}
+  - repoURL: {{ include "root.repoUrl" . | quote }}
+    targetRevision: {{ include "root.targetRevision" . | quote }}
     ref: values

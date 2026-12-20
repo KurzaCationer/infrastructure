@@ -12,7 +12,7 @@ resource "kubernetes_namespace_v1" "pocket_id" {
   metadata {
     name = "pocket-id"
     labels = {
-      "infrastructure.kurza.nl/public-ingress" = "true"
+      (local.primary_namespace_label) = "true"
     }
   }
 }
@@ -42,7 +42,7 @@ resource "random_password" "pocket_id_encryption" {
 }
 
 resource "aws_ssm_parameter" "pocket_id_encryption" {
-  name      = "${var.parameter_prefix}/identity/pocket-id-encryption-key"
+  name      = "${local.effective_parameter_prefix}/identity/pocket-id-encryption-key"
   type      = "SecureString"
   tier      = "Standard"
   value     = random_password.pocket_id_encryption.result
@@ -61,7 +61,7 @@ resource "random_password" "pocket_id_api" {
 }
 
 resource "aws_ssm_parameter" "pocket_id_api" {
-  name      = "${var.parameter_prefix}/identity/pocket-id-provisioning-api-key"
+  name      = "${local.effective_parameter_prefix}/identity/pocket-id-provisioning-api-key"
   type      = "SecureString"
   tier      = "Standard"
   value     = random_password.pocket_id_api.result

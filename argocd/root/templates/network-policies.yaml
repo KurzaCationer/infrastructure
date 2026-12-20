@@ -17,6 +17,9 @@ spec:
     syncOptions:
     - ServerSideApply=true
   source:
-    repoURL: https://github.com/KurzaCationer/infrastructure.git
-    targetRevision: main
+    repoURL: {{ include "root.repoUrl" . | quote }}
+    targetRevision: {{ include "root.targetRevision" . | quote }}
     path: argocd/charts/network-policies
+    helm:
+      valuesObject:
+        includeShowcase: {{ eq (include "root.includeShowcase" .) "true" }}
