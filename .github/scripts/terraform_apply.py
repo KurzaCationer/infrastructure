@@ -5,9 +5,19 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 PLAN = "deployment.tfplan"
+LAYER_DIRS = {
+    "cluster": "01-cluster",
+    "bootstrap": "02-bootstrap",
+    "identity": "03-identity",
+}
 OPTIONS = ("-input=false", "-no-color", "-lock-timeout=5m")
+
+
+def current_layer():
+    return re.sub(r"^\d+-", "", Path.cwd().name)
 ACTIONS = (["no-op"], ["read"], ["create"], ["update"], ["delete"],
            ["delete", "create"], ["create", "delete"])
 
@@ -15,7 +25,7 @@ ACTIONS = (["no-op"], ["read"], ["create"], ["update"], ["delete"],
 def protected(resource):
     kind, name = resource["type"], resource["name"]
     if kind == "hcloud_server":
-        return "module.control_planes" in resource["address"]
+        return True
     return (kind, name) in {
         ("kubernetes_namespace_v1", "pocket_id"),
         ("bitwarden-secrets_secret", "pocket_id_encryption"),
@@ -26,12 +36,21 @@ def protected(resource):
     }
 
 
-def inspect_plan(plan):
+def inspect_plan(plan, *, established=False):
     if (not isinstance(plan, dict) or not isinstance(plan.get("format_version"), str)
             or not re.fullmatch(r"1\.\d+", plan["format_version"])
             or plan.get("errored") is not False or plan.get("complete") is not True
             or not isinstance(plan.get("resource_changes"), list)):
         raise ValueError
+    drift = plan.get("resource_drift", [])
+    if not isinstance(drift, list):
+        raise ValueError
+    for resource in drift:
+        if not isinstance(resource, dict) or resource["change"]["actions"] not in ACTIONS:
+            raise ValueError
+        if "delete" in resource["change"]["actions"] and protected(resource):
+            sys.exit(f"Protected {resource['type']} disappeared. Recover or import it before continuing.")
+    counts = {"create": 0, "update": 0, "delete": 0}
     for resource in plan["resource_changes"]:
         if not isinstance(resource, dict) or resource.get("mode") not in ("managed", "data"):
             raise ValueError
@@ -41,44 +60,133 @@ def inspect_plan(plan):
         actions = resource["change"]["actions"]
         if actions not in ACTIONS:
             raise ValueError
+        for action in counts:
+            counts[action] += int(action in actions)
+        if established and "create" in actions and protected(resource):
+            sys.exit(f"Unexpected creation of protected {resource['type']}. Check state and recovery.")
         if "delete" in actions and protected(resource):
             # Only print a known type. Addresses may include private instance keys.
             sys.exit(f"Deletion or replacement of protected {resource['type']} blocked. "
                      "See the maintenance procedure in docs/operations.md.")
 
+    print("Plan changes:", counts)
+
+
+def print_error_diagnostics(raw):
+    if not raw:
+        return
+    secrets = [os.environ[k] for k in ("BW_ACCESS_TOKEN", "TF_VAR_tailscale_auth_key",
+                                      "TF_VAR_bitwarden_operator_access_token", "CF_WAF_TOKEN",
+                                      "POCKET_OPERATOR_IP") if os.environ.get(k)]
+    text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else raw
+    for line in text.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or event.get("type") != "diagnostic":
+            continue
+        diag = event.get("diagnostic")
+        if not isinstance(diag, dict) or diag.get("severity") != "error":
+            continue
+        summary = str(diag.get("summary") or "Unknown error").strip()
+        address = str(diag.get("address") or "").strip()
+        for secret in secrets:
+            summary = summary.replace(secret, "[redacted]")
+            address = address.replace(secret, "[redacted]")
+        prefix = f"[{address}] " if address else ""
+        print(f"Error: {prefix}{summary}", file=sys.stderr, flush=True)
+
 
 def terraform(command, *args):
-    # Even CLI diagnostics can contain credentials. Never forward provider output.
+    # Even CLI diagnostics can contain credentials. Never forward raw provider
+    # stderr or diagnostic details; print only redacted error summaries.
+    extra = ["-json"] if command == "apply" else []
     try:
         return subprocess.run(
-            ["terraform", command, *args], check=True, stderr=subprocess.DEVNULL,
-            stdout=subprocess.PIPE if command in ("show", "state") else subprocess.DEVNULL,
+            ["terraform", command, *extra, *args], check=True, stderr=subprocess.DEVNULL,
+            stdout=subprocess.PIPE if command in ("show", "state", "apply") else subprocess.DEVNULL,
         ).stdout
-    except (OSError, subprocess.CalledProcessError):
-        sys.exit(f"Terraform {command} failed. Reproduce privately to inspect diagnostics.")
+    except subprocess.CalledProcessError as error:
+        if command == "apply":
+            print_error_diagnostics(error.stdout)
+        if Path("errored.tfstate").exists():
+            sys.exit("Emergency Terraform state exists on the runner. Stop retries and recover state "
+                     "privately. Never upload plaintext state to Actions artifacts.")
+        sys.exit(f"Terraform {command} failed in {Path.cwd().name}. Inspect privately before retrying.")
+    except OSError:
+        if Path("errored.tfstate").exists():
+            sys.exit("Emergency Terraform state exists on the runner. Stop retries and recover state "
+                     "privately. Never upload plaintext state to Actions artifacts.")
+        sys.exit(f"Terraform {command} failed in {Path.cwd().name}. Inspect privately before retrying.")
 
 
-def has_managed_resources():
+def managed_resources():
     # A successful pull prints nothing for an absent state. Data sources can
     # survive the last managed instance and need no provider access to remove.
     raw = terraform("state", "pull")
     if raw == b"":
-        return False
+        return set()
     try:
         state = json.loads(raw)
         if state["version"] != 4 or not isinstance(state["resources"], list):
             raise ValueError
+        managed = set()
         for resource in state["resources"]:
             if resource["mode"] not in ("managed", "data") or not isinstance(resource["instances"], list):
                 raise ValueError
             if resource["mode"] == "managed" and resource["instances"]:
-                return True
-        return False
+                managed.add((resource["type"], resource["name"]))
+        return managed
     except (ValueError, KeyError, TypeError, RecursionError):
-        sys.exit("Cannot inspect Terraform state. Teardown blocked.")
+        sys.exit("Cannot inspect Terraform state. Operation blocked.")
+
+
+def has_managed_resources():
+    return bool(managed_resources())
+
+
+def check_state():
+    layer = current_layer()
+    managed = managed_resources()
+    status = os.environ["STATUS"]
+    if status == "disabled" or os.getenv("REBUILD") == "true":
+        if managed:
+            sys.exit(f"Fresh installation requires empty {layer} state")
+    elif status == "enabled":
+        if layer == "cluster" and not any(kind == "hcloud_server" for kind, _ in managed):
+            sys.exit("Missing cluster server. Recover the cluster state before deploying.")
+        if layer == "bootstrap" and not {
+            ("kubernetes_namespace_v1", "pocket_id"),
+            ("bitwarden-secrets_secret", "pocket_id_encryption"),
+            ("bitwarden-secrets_secret", "pocket_id_api"),
+        } <= managed:
+            sys.exit("Missing protected bootstrap state. Recover the originals before deploying.")
 
 
 def run(operation):
+    print(f"Terraform {operation} in {Path.cwd().name}", flush=True)
+    if operation == "check-state":
+        check_state()
+        return
+    if operation in ("preflight", "destroy"):
+        if not has_managed_resources():
+            print("Layer already empty")
+            return
+        if current_layer() == "cluster":
+            os.environ["TF_VAR_tailscale_auth_key"] = "unused-for-destroy"
+    if os.path.exists(PLAN):
+        sys.exit("A saved deployment plan already exists. Review it before continuing.")
+    try:
+        _execute(operation)
+        if operation == "destroy" and has_managed_resources():
+            sys.exit("Managed resources remain after teardown")
+    finally:
+        if operation in ("apply", "destroy") and os.path.isfile(PLAN):
+            os.unlink(PLAN)
+
+
+def _execute(operation):
     os.umask(0o077)
     if operation == "preflight":
         terraform("plan", "-destroy", "-refresh=true", *OPTIONS)
@@ -89,18 +197,22 @@ def run(operation):
     terraform("plan", *mode, *OPTIONS, f"-out={PLAN}")
     if operation == "apply":
         try:
-            inspect_plan(json.loads(terraform("show", "-json", PLAN)))
+            inspect_plan(json.loads(terraform("show", "-json", PLAN)),
+                         established=os.getenv("STATUS") == "enabled")
         except (ValueError, KeyError, TypeError, RecursionError):
             sys.exit("Cannot inspect the saved Terraform plan. Apply blocked.")
     terraform("apply", *OPTIONS, PLAN)
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["check-state"]:
-        populated = has_managed_resources()
-        if not populated:
-            print("No managed instances in this layer. Skipping teardown and provider access.")
-        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-            print(f"populated={str(populated).lower()}", file=output)
-    else:
-        run(os.environ["OPERATION"])
+    operation, layer = sys.argv[1:]
+    if layer not in LAYER_DIRS:
+        sys.exit("Unknown layer")
+    if operation in ("apply", "check-state"):
+        # Only installation and explicit enrollment/reconciliation may create protected identity objects.
+        if layer == "identity" and operation == "apply" and os.getenv("MODE") in {"release", "adopt", "reconcile-identity"}:
+            os.environ["STATUS"] = "enrollment"
+        elif os.getenv("STATUS") not in {"disabled", "installing", "enabled"}:
+            sys.exit("Missing deployment context. Apply blocked.")
+    os.chdir(Path(__file__).resolve().parents[2] / "terraform" / "layers" / LAYER_DIRS[layer])
+    run(operation)

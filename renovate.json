@@ -4,16 +4,14 @@
     "enabled": true
   },
   "automerge": false,
-  "platformAutomerge": false,
-  "automergeType": "pr",
-  "automergeStrategy": "rebase",
   "rebaseWhen": "behind-base-branch",
-  "gitIgnoredAuthors": ["41898282+github-actions[bot]@users.noreply.github.com"],
   "semanticCommits": "enabled",
   "semanticCommitType": "chore",
   "semanticCommitScope": "deps",
   "timezone": "Europe/Amsterdam",
-  "schedule": ["* 0-5 * * 1"],
+  "schedule": [
+    "* 0-5 * * 1"
+  ],
   "prConcurrentLimit": 2,
   "enabledManagers": [
     "github-actions",
@@ -24,12 +22,12 @@
   ],
   "argocd": {
     "managerFilePatterns": [
-      "argocd/applications/*.yaml"
+      "argocd/root/templates/*.yaml"
     ]
   },
   "kubernetes": {
     "managerFilePatterns": [
-      "argocd/**/resources.yaml"
+      "argocd/charts/*/templates/*.yaml"
     ]
   },
   "lockFileMaintenance": {
@@ -38,7 +36,9 @@
   "customManagers": [
     {
       "customType": "regex",
-      "managerFilePatterns": ["terraform/cluster/main.tf"],
+      "managerFilePatterns": [
+        "terraform/layers/01-cluster/main.tf"
+      ],
       "matchStrings": [
         "tailscale_node_version\\s*=\\s*\"(?<currentValue>\\d+\\.\\d+\\.\\d+)\""
       ],
@@ -49,20 +49,7 @@
     {
       "customType": "regex",
       "managerFilePatterns": [
-        "terraform/cluster/main.tf"
-      ],
-      "matchStrings": [
-        "cilium_version\\s*=\\s*\"(?<currentValue>\\d+\\.\\d+\\.\\d+)\""
-      ],
-      "depNameTemplate": "cilium",
-      "datasourceTemplate": "helm",
-      "registryUrlTemplate": "https://helm.cilium.io/"
-    },
-    {
-      "customType": "regex",
-      "managerFilePatterns": [
-        ".github/workflows/terraform*.yml",
-        ".github/workflows/renovate-locks.yml"
+        ".github/actions/terraform/action.yml"
       ],
       "matchStrings": [
         "terraform_version:\\s*'(?<currentValue>\\d+\\.\\d+\\.\\d+)'"
@@ -74,10 +61,11 @@
     {
       "customType": "regex",
       "managerFilePatterns": [
-        ".github/workflows/terraform-layer.yml"
+        ".github/workflows/*.yml"
       ],
       "matchStrings": [
-        "uses: tailscale/github-action@\\S+\\s+with:\\s+version:\\s*'(?<currentValue>\\d+\\.\\d+\\.\\d+)'"
+        "uses: tailscale/github-action@[^\\n]+\\s+with:\\s+version:\\s*'(?<currentValue>\\d+\\.\\d+\\.\\d+)'",
+        "uses: tailscale/github-action@[^\\n]+\\s+if:[^\\n]+\\s+with:\\s+version:\\s*'(?<currentValue>\\d+\\.\\d+\\.\\d+)'"
       ],
       "depNameTemplate": "tailscale/tailscale",
       "datasourceTemplate": "github-releases",
@@ -86,43 +74,70 @@
     {
       "customType": "regex",
       "managerFilePatterns": [
-        "terraform/bootstrap/values/argocd.yaml"
+        "terraform/layers/01-cluster/main.tf"
       ],
       "matchStrings": [
-        "image:\\s*registry\\.k8s\\.io/kubectl:(?<currentValue>v[\\d.]+)"
+        "gateway_api_version\\s*=\\s*\"(?<currentValue>v[\\d.]+)\""
       ],
-      "depNameTemplate": "registry.k8s.io/kubectl",
-      "datasourceTemplate": "docker"
+      "depNameTemplate": "kubernetes-sigs/gateway-api",
+      "datasourceTemplate": "github-releases"
     }
   ],
   "separateMajorMinor": false,
   "packageRules": [
     {
       "description": "Keep Packer within the Kube-Hetzner image bundle's supported range",
-      "matchManagers": ["github-actions"],
-      "matchFileNames": [".github/workflows/hcloud-init.yml"],
-      "matchDepNames": ["packer", "hashicorp/packer"],
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchFileNames": [
+        ".github/workflows/deploy.yml"
+      ],
+      "matchDepNames": [
+        "packer",
+        "hashicorp/packer"
+      ],
       "allowedVersions": ">=1.16.0 <2.0.0"
     },
     {
       "description": "Review Pocket ID and provider major upgrades together before deployment",
-      "matchPackageNames": ["irashack/pocketid", "registry.terraform.io/irashack/pocketid", "ghcr.io/pocket-id/pocket-id"],
-      "matchUpdateTypes": ["major"],
+      "matchPackageNames": [
+        "irashack/pocketid",
+        "registry.terraform.io/irashack/pocketid",
+        "ghcr.io/pocket-id/pocket-id"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
       "dependencyDashboardApproval": true
     },
     {
-      "matchManagers": ["argocd"],
-      "separateMinorPatch": true
+      "matchManagers": [
+        "github-actions"
+      ],
+      "pinDigests": true
     },
     {
-      "matchUpdateTypes": ["major", "minor", "patch"],
-      "groupName": "infrastructure dependencies"
+      "matchPackageNames": [
+        "kube-hetzner/kube-hetzner/hcloud",
+        "kubernetes-sigs/gateway-api",
+        "traefik"
+      ],
+      "dependencyDashboardApproval": true
     },
     {
-      "matchManagers": ["argocd"],
-      "matchDatasources": ["helm"],
-      "matchPackageNames": ["cloudnative-pg", "external-dns"],
-      "matchUpdateTypes": ["patch"],
+      "matchManagers": [
+        "argocd"
+      ],
+      "matchDatasources": [
+        "helm"
+      ],
+      "matchPackageNames": [
+        "external-dns"
+      ],
+      "matchUpdateTypes": [
+        "patch"
+      ],
       "groupName": "workload chart patches",
       "automerge": true
     },
@@ -134,16 +149,6 @@
         "required_version"
       ],
       "enabled": false
-    },
-    {
-      "matchPackageNames": [
-        "registry.k8s.io/kubectl"
-      ],
-      "matchUpdateTypes": [
-        "minor",
-        "major"
-      ],
-      "dependencyDashboardApproval": true
     }
   ]
 }

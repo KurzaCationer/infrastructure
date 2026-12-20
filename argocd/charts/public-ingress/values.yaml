@@ -1,0 +1,21 @@
+# The names here also select the external-dns namespace.
+accounts:
+  external-dns:
+    tokenId: f0a7865e-a717-42bc-8de6-b4e8013df09c
+    tokenKey: api-token
+    namespaceLabel: infrastructure.kurza.nl/public-ingress
+    zones:
+      - name: kurza.nl
+        apex: kurza-nl-root-https
+        wildcard: kurza-nl-https
+      - name: dylannas.nl
+        apex: dylannas-nl-root-https
+        wildcard: dylannas-nl-https
+  external-dns-melanie:
+    tokenId: 818f61ea-7569-4362-ac93-b4fb0170c0df
+    tokenKey: api-token-melanie
+    namespaceLabel: infrastructure.melanievandegraaf.nl/public-ingress
+    zones:
+      - name: melanievandegraaf.nl
+        apex: melanievandegraaf-nl-https
+        wildcard: melanievandegraaf-nl-wildcard-https

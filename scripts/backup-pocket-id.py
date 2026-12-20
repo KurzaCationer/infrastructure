@@ -11,63 +11,26 @@ from __future__ import annotations
 
 import argparse
 import base64
-import contextlib
 import datetime as dt
-import hashlib
 import json
 import os
-import platform
 import secrets
 import shutil
-import signal
-import sqlite3
 import subprocess
 import sys
 import tarfile
 import tempfile
-import time
 from pathlib import Path
 from typing import Any
-
-NAMESPACE = "pocket-id"
-DEPLOYMENT = "pocket-id"
-PVC_NAME = "pocket-id-data"
-BITWARDEN_SECRET_NAME = "pocket-id"
-K8S_SECRET_NAME = "pocket-id"
-ARGOCD_NAMESPACE = "argocd"
-ARGOCD_ROOT_APP = "infrastructure"
-ARGOCD_POCKET_APP = "pocket-id"
-ARGOCD_OIDC_SECRET_NAME = "argocd-pocket-id"
-DEFAULT_HELPER_IMAGE = "busybox:1.37.0"
-DEFAULT_REQUEST_TIMEOUT = "30s"
-DEFAULT_ROLLOUT_TIMEOUT = "300s"
-FORMAT_VERSION = 1
-SQLITE_HEADER = b"SQLite format 3\x00"
-
-
-class BackupError(RuntimeError):
-    """Raised when a backup step fails safely."""
-
-
-def banner(title: str, *lines: str) -> None:
-    bar = "=" * 74
-    print(f"\n{bar}", flush=True)
-    print(title, flush=True)
-    for line in lines:
-        print(line, flush=True)
-    print(f"{bar}\n", flush=True)
-
-
-def sha256_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+from pocket import (
+    MaintenanceError as BackupError, DEFAULT_REPOSITORY, maintenance,
+    ARGOCD_NAMESPACE, ARGOCD_OIDC_SECRET_NAME, BITWARDEN_SECRET_NAME,
+    DEFAULT_HELPER_IMAGE, DEFAULT_REQUEST_TIMEOUT, DEFAULT_ROLLOUT_TIMEOUT,
+    DEPLOYMENT, FORMAT_VERSION, K8S_SECRET_NAME, NAMESPACE, PVC_NAME, SQLITE_HEADER as SQLITE_HEADER,
+    Kubectl, banner, helper_pod_manifest, inspect_sqlite_databases,
+    quiesce_pocket_id, require_tools, resolve_kubeconfig, safe_extract_tar,
+    set_restrictive_permissions, sha256_bytes, sha256_file,
+)
 
 
 def is_inside_git_repo(path: Path) -> bool:
@@ -92,7 +55,7 @@ def resolve_output_path(raw_output: str | None, timestamp: str) -> Path:
         target = Path.home() / "pocket-id-backups" / default_name
 
     resolved = target.resolve()
-    if is_inside_git_repo(resolved):
+    if is_inside_git_repo(resolved) or resolved.is_relative_to(Path(__file__).resolve().parents[1]):
         raise BackupError(
             f"Refusing to write backup inside a Git repository: {resolved}\n"
             "Choose a path outside the repository (default: ~/pocket-id-backups/)."
@@ -100,268 +63,6 @@ def resolve_output_path(raw_output: str | None, timestamp: str) -> Path:
     if resolved.exists():
         raise BackupError(f"Output file already exists: {resolved}")
     return resolved
-
-
-def require_tools(*tools: str) -> None:
-    missing = [tool for tool in tools if shutil.which(tool) is None]
-    if missing:
-        raise BackupError(f"Required command(s) not found on PATH: {', '.join(missing)}")
-
-
-def resolve_kubeconfig(explicit: str | None, repo_root: Path) -> Path:
-    raw = explicit or os.environ.get("KUBECONFIG") or os.environ.get("KUBECONFIG_PATH")
-    path = Path(raw).expanduser() if raw else Path.home() / ".kube" / "kurza-infrastructure.yaml"
-    if path.is_file() and path.stat().st_size > 0:
-        return path
-
-    if explicit or os.environ.get("KUBECONFIG"):
-        raise BackupError(f"Kubeconfig does not exist or is empty: {path}")
-
-    print(f"Kubeconfig not found at {path}; fetching via scripts/get-kubeconfig...", flush=True)
-    env = os.environ.copy()
-    env["KUBECONFIG_PATH"] = str(path)
-    if platform.system() == "Windows":
-        helper = repo_root / "scripts" / "get-kubeconfig.bat"
-        cmd = ["cmd.exe", "/c", str(helper)]
-    else:
-        helper = repo_root / "scripts" / "get-kubeconfig.sh"
-        cmd = ["bash", str(helper)]
-    result = subprocess.run(cmd, env=env, check=False)
-    if result.returncode != 0 or not path.is_file() or path.stat().st_size == 0:
-        raise BackupError(f"Failed to retrieve kubeconfig at {path}")
-    return path
-
-
-class Kubectl:
-    def __init__(self, kubeconfig: Path, request_timeout: str = DEFAULT_REQUEST_TIMEOUT):
-        self.kubeconfig = kubeconfig
-        self.request_timeout = request_timeout
-
-    def base_cmd(self) -> list[str]:
-        return [
-            "kubectl",
-            f"--kubeconfig={self.kubeconfig}",
-            f"--request-timeout={self.request_timeout}",
-        ]
-
-    def run(
-        self,
-        *args: str,
-        input_bytes: bytes | None = None,
-        check: bool = True,
-        capture_output: bool = True,
-    ) -> subprocess.CompletedProcess[bytes]:
-        result = subprocess.run(
-            [*self.base_cmd(), *args],
-            input=input_bytes,
-            capture_output=capture_output,
-            check=False,
-        )
-        if check and result.returncode != 0:
-            stderr = result.stderr.decode("utf-8", errors="replace").strip() if result.stderr else ""
-            raise BackupError(f"kubectl {' '.join(args)} failed (exit {result.returncode}): {stderr}")
-        return result
-
-    def json(self, *args: str, allow_not_found: bool = False) -> dict[str, Any] | None:
-        cmd_args = [*args, "-o", "json"]
-        if allow_not_found:
-            cmd_args.append("--ignore-not-found")
-        result = self.run(*cmd_args)
-        raw = result.stdout.strip()
-        if not raw:
-            return None
-        return json.loads(raw.decode("utf-8"))
-
-    def patch_merge(self, namespace: str, resource: str, patch_obj: dict[str, Any]) -> None:
-        self.run(
-            "-n",
-            namespace,
-            "patch",
-            resource,
-            "--type=merge",
-            "-p",
-            json.dumps(patch_obj),
-        )
-
-
-def wait_for_zero_pocket_pods(k: Kubectl, timeout_seconds: int = 180) -> None:
-    deadline = time.monotonic() + timeout_seconds
-    while time.monotonic() < deadline:
-        pods = k.json("-n", NAMESPACE, "get", "pods", "-l", f"app={DEPLOYMENT}")
-        items = pods.get("items", []) if pods else []
-        if not items:
-            return
-        time.sleep(2)
-    raise BackupError("Timed out waiting for Pocket ID pods to terminate.")
-
-
-def get_argocd_automated_sync(k: Kubectl, app_name: str) -> tuple[bool, Any]:
-    app = k.json("-n", ARGOCD_NAMESPACE, "get", "application", app_name, allow_not_found=True)
-    if not app:
-        return False, None
-    automated = app.get("spec", {}).get("syncPolicy", {}).get("automated")
-    return True, automated
-
-
-def set_argocd_automated_sync(k: Kubectl, app_name: str, automated: Any) -> None:
-    k.patch_merge(
-        ARGOCD_NAMESPACE,
-        f"application/{app_name}",
-        {"spec": {"syncPolicy": {"automated": automated}}},
-    )
-
-
-@contextlib.contextmanager
-def quiesce_pocket_id(k: Kubectl, rollout_timeout: str = DEFAULT_ROLLOUT_TIMEOUT):
-    """Pause both Argo CD self-heal layers and scale Pocket ID to 0, always resuming."""
-    root_exists, root_auto = get_argocd_automated_sync(k, ARGOCD_ROOT_APP)
-    app_exists, app_auto = get_argocd_automated_sync(k, ARGOCD_POCKET_APP)
-    deploy = k.json("-n", NAMESPACE, "get", "deployment", DEPLOYMENT)
-    if not deploy:
-        raise BackupError(f"Deployment {NAMESPACE}/{DEPLOYMENT} not found.")
-    original_replicas = deploy.get("spec", {}).get("replicas", 1)
-    target_replicas = original_replicas if isinstance(original_replicas, int) and original_replicas > 0 else 1
-
-    paused_root = False
-    paused_app = False
-    scaled_down = False
-    interrupted = False
-
-    previous_handlers: dict[int, Any] = {}
-
-    def handle_signal(signum: int, _frame: Any) -> None:
-        nonlocal interrupted
-        interrupted = True
-        raise KeyboardInterrupt(f"Interrupted by signal {signum}")
-
-    for sig_name in ("SIGINT", "SIGTERM"):
-        sig = getattr(signal, sig_name, None)
-        if sig is not None:
-            previous_handlers[sig] = signal.getsignal(sig)
-            signal.signal(sig, handle_signal)
-
-    try:
-        if root_exists and root_auto is not None:
-            print(f"Pausing Argo CD automated sync on {ARGOCD_NAMESPACE}/{ARGOCD_ROOT_APP}...", flush=True)
-            set_argocd_automated_sync(k, ARGOCD_ROOT_APP, None)
-            paused_root = True
-
-        if app_exists and app_auto is not None:
-            print(f"Pausing Argo CD automated sync on {ARGOCD_NAMESPACE}/{ARGOCD_POCKET_APP}...", flush=True)
-            set_argocd_automated_sync(k, ARGOCD_POCKET_APP, None)
-            paused_app = True
-
-        print(f"Scaling {NAMESPACE}/deployment/{DEPLOYMENT} to 0 for a consistent snapshot...", flush=True)
-        k.run("-n", NAMESPACE, "scale", f"deployment/{DEPLOYMENT}", "--replicas=0")
-        scaled_down = True
-        wait_for_zero_pocket_pods(k)
-        print("Pocket ID stopped cleanly.", flush=True)
-
-        yield
-    finally:
-        resume_errors: list[str] = []
-
-        if scaled_down:
-            try:
-                print(
-                    f"Resuming {NAMESPACE}/deployment/{DEPLOYMENT} (replicas={target_replicas})...",
-                    flush=True,
-                )
-                k.run("-n", NAMESPACE, "scale", f"deployment/{DEPLOYMENT}", f"--replicas={target_replicas}")
-            except Exception as exc:  # noqa: BLE001
-                resume_errors.append(f"scale deployment back up: {exc}")
-
-        if paused_app:
-            try:
-                print(f"Re-enabling Argo CD automated sync on {ARGOCD_NAMESPACE}/{ARGOCD_POCKET_APP}...", flush=True)
-                set_argocd_automated_sync(k, ARGOCD_POCKET_APP, app_auto)
-            except Exception as exc:  # noqa: BLE001
-                resume_errors.append(f"re-enable {ARGOCD_POCKET_APP} auto-sync: {exc}")
-
-        if paused_root:
-            try:
-                print(f"Re-enabling Argo CD automated sync on {ARGOCD_NAMESPACE}/{ARGOCD_ROOT_APP}...", flush=True)
-                set_argocd_automated_sync(k, ARGOCD_ROOT_APP, root_auto)
-            except Exception as exc:  # noqa: BLE001
-                resume_errors.append(f"re-enable {ARGOCD_ROOT_APP} auto-sync: {exc}")
-
-        if scaled_down and not resume_errors:
-            try:
-                print("Waiting for Pocket ID rollout to become healthy...", flush=True)
-                k.run(
-                    "-n",
-                    NAMESPACE,
-                    "rollout",
-                    "status",
-                    f"deployment/{DEPLOYMENT}",
-                    f"--timeout={rollout_timeout}",
-                )
-                print("Pocket ID is back online and healthy.", flush=True)
-            except Exception as exc:  # noqa: BLE001
-                resume_errors.append(f"wait for rollout: {exc}")
-
-        for sig, prev in previous_handlers.items():
-            signal.signal(sig, prev)
-
-        if resume_errors:
-            print(
-                "WARNING: Errors while resuming Pocket ID / Argo CD:\n  - "
-                + "\n  - ".join(resume_errors),
-                file=sys.stderr,
-                flush=True,
-            )
-            if not interrupted:
-                raise BackupError("Failed to cleanly resume service: " + "; ".join(resume_errors))
-
-
-def helper_pod_manifest(pod_name: str, helper_image: str, read_only: bool) -> dict[str, Any]:
-    return {
-        "apiVersion": "v1",
-        "kind": "Pod",
-        "metadata": {
-            "name": pod_name,
-            "namespace": NAMESPACE,
-            "labels": {
-                "app.kubernetes.io/managed-by": "pocket-id-backup-script",
-            },
-        },
-        "spec": {
-            "restartPolicy": "Never",
-            "automountServiceAccountToken": False,
-            "securityContext": {
-                "runAsNonRoot": True,
-                "runAsUser": 1000,
-                "runAsGroup": 1000,
-                "fsGroup": 1000,
-                "seccompProfile": {"type": "RuntimeDefault"},
-            },
-            "containers": [
-                {
-                    "name": "helper",
-                    "image": helper_image,
-                    "command": ["sh", "-c", "trap 'exit 0' TERM INT; while true; do sleep 1; done"],
-                    "securityContext": {
-                        "allowPrivilegeEscalation": False,
-                        "readOnlyRootFilesystem": True,
-                        "capabilities": {"drop": ["ALL"]},
-                    },
-                    "volumeMounts": [
-                        {
-                            "name": "data",
-                            "mountPath": "/app/data",
-                            "readOnly": read_only,
-                        }
-                    ],
-                }
-            ],
-            "volumes": [
-                {
-                    "name": "data",
-                    "persistentVolumeClaim": {"claimName": PVC_NAME},
-                }
-            ],
-        },
-    }
 
 
 def capture_data_volume(k: Kubectl, dest_tar_gz: Path, helper_image: str) -> None:
@@ -410,85 +111,6 @@ def capture_data_volume(k: Kubectl, dest_tar_gz: Path, helper_image: str) -> Non
             "--timeout=60s",
             check=False,
         )
-
-
-def safe_extract_tar(archive_path: Path, dest_dir: Path) -> int:
-    dest_resolved = dest_dir.resolve()
-    file_count = 0
-    with tarfile.open(archive_path, "r:gz") as tar:
-        members = tar.getmembers()
-        for member in members:
-            member_path = (dest_resolved / member.name).resolve()
-            if member_path != dest_resolved and dest_resolved not in member_path.parents:
-                raise BackupError(f"Unsafe path in archive: {member.name}")
-            if member.isdev() or member.isfifo():
-                raise BackupError(f"Unsupported special file in archive: {member.name}")
-            if member.issym() or member.islnk():
-                link_base = member_path.parent if member.issym() else dest_resolved
-                link_target = (link_base / member.linkname).resolve()
-                if link_target != dest_resolved and dest_resolved not in link_target.parents:
-                    raise BackupError(f"Unsafe link target in archive: {member.name} -> {member.linkname}")
-            if member.isfile():
-                file_count += 1
-        if sys.version_info >= (3, 12):
-            tar.extractall(dest_resolved, filter="data")
-        else:
-            tar.extractall(dest_resolved)
-    return file_count
-
-
-def is_sqlite_file(path: Path) -> bool:
-    if not path.is_file() or path.stat().st_size < len(SQLITE_HEADER):
-        return False
-    with path.open("rb") as handle:
-        return handle.read(len(SQLITE_HEADER)) == SQLITE_HEADER
-
-
-def inspect_sqlite_databases(extracted_dir: Path) -> list[dict[str, Any]]:
-    databases: list[dict[str, Any]] = []
-    for file_path in sorted(extracted_dir.rglob("*")):
-        if not is_sqlite_file(file_path):
-            continue
-        rel_path = file_path.relative_to(extracted_dir).as_posix()
-        uri = file_path.resolve().as_uri() + "?mode=ro"
-        try:
-            with contextlib.closing(sqlite3.connect(uri, uri=True)) as conn:
-                rows = conn.execute("PRAGMA integrity_check;").fetchall()
-                if rows != [("ok",)]:
-                    raise BackupError(f"SQLite integrity_check failed for {rel_path}: {rows}")
-                tables = {
-                    row[0]
-                    for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table';").fetchall()
-                }
-                user_count: int | None = None
-                argocd_group_id: str | None = None
-                if "users" in tables:
-                    user_count = int(conn.execute("SELECT COUNT(*) FROM users;").fetchone()[0])
-                if "user_groups" in tables:
-                    row = conn.execute(
-                        "SELECT id FROM user_groups WHERE name = ? LIMIT 1;",
-                        ("argocd-admins",),
-                    ).fetchone()
-                    if row:
-                        argocd_group_id = str(row[0])
-        except sqlite3.Error as exc:
-            raise BackupError(f"SQLite inspection failed for {rel_path}: {exc}") from exc
-
-        entry: dict[str, Any] = {
-            "path": rel_path,
-            "size_bytes": file_path.stat().st_size,
-            "sha256": sha256_file(file_path),
-            "integrity": "ok",
-        }
-        if user_count is not None:
-            entry["user_count"] = user_count
-        if argocd_group_id is not None:
-            entry["argocd_admins_group_id"] = argocd_group_id
-        databases.append(entry)
-
-    if not databases:
-        raise BackupError("No SQLite database found inside /app/data archive.")
-    return databases
 
 
 def read_k8s_secret_value(secret_obj: dict[str, Any], key: str) -> str:
@@ -569,11 +191,6 @@ def create_bundle_archive(bundle_path: Path, data_tar_gz: Path, manifest_path: P
         tar.add(manifest_path, arcname="manifest.json")
         tar.add(data_tar_gz, arcname="data.tar.gz")
         tar.add(secrets_path, arcname="secrets.json")
-
-
-def set_restrictive_permissions(path: Path, is_dir: bool = False) -> None:
-    if platform.system() != "Windows":
-        os.chmod(path, 0o700 if is_dir else 0o600)
 
 
 def encrypt_with_age(bundle_path: Path, encrypted_path: Path) -> None:
@@ -662,6 +279,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--output",
         help="Output .tar.gz.age file or directory (default: ~/pocket-id-backups/). Must be outside Git.",
     )
+    parser.add_argument("--repository", default=os.environ.get("REPOSITORY", DEFAULT_REPOSITORY),
+                        help="GitHub repository for deployment maintenance.")
     parser.add_argument("--kubeconfig", help="Path to cluster kubeconfig.")
     parser.add_argument(
         "--helper-image",
@@ -680,7 +299,7 @@ def main(argv: list[str] | None = None) -> int:
     timestamp_slug = now.strftime("%Y%m%dT%H%M%SZ")
     created_at_utc = now.strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    require_tools("kubectl", "age")
+    require_tools("kubectl", "age", "gh")
     output_path = resolve_output_path(args.output, timestamp_slug)
     kubeconfig = resolve_kubeconfig(args.kubeconfig, repo_root)
     k = Kubectl(kubeconfig, request_timeout=args.request_timeout)
@@ -688,7 +307,15 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Using kubeconfig: {kubeconfig}", flush=True)
     print(f"Target backup file: {output_path}", flush=True)
 
+    uid = k.json("-n", NAMESPACE, "get", "pvc", PVC_NAME)["metadata"]["uid"]
+    with maintenance(args.repository, uid):
+        return backup(args, k, output_path, created_at_utc, uid)
+
+
+def backup(args, k: Kubectl, output_path: Path, created_at_utc: str, uid: str) -> int:
     metadata, secret_payload = collect_cluster_metadata_and_secrets(k)
+    if metadata["pvc_uid"] != uid:
+        raise BackupError("Pocket ID claim changed before backup.")
 
     work_dir = Path(tempfile.mkdtemp(prefix="pocket-id-backup-"))
     set_restrictive_permissions(work_dir, is_dir=True)

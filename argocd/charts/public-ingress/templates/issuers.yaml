@@ -1,0 +1,65 @@
+# Independent credentials and issuers. Controllers retry until each Secret is ready.
+{{- range $name, $account := .Values.accounts }}
+{{- range $ns := list $name "cert-manager" }}
+---
+apiVersion: k8s.bitwarden.com/v1
+kind: BitwardenSecret
+metadata:
+  name: cloudflare-{{ $name }}
+  namespace: {{ $ns }}
+  annotations:
+    # Sync before Certificates and Gateway so a missing BitwardenSecret CRD
+    # triggers Argo CD retry instead of hanging on Certificate health.
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  organizationId: {{ required "Missing organization" $.Values.organizationId | quote }}
+  secretName: {{ if eq $ns "cert-manager" }}cloudflare-{{ $name }}{{ else }}cloudflare-api-token{{ end }}
+  onlyMappedSecrets: true
+  map:
+    - bwSecretId: {{ $account.tokenId | quote }}
+      secretKeyName: {{ $account.tokenKey }}
+  authToken:
+    secretName: bitwarden-auth
+    secretKey: token
+{{- end }}
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-{{ $name }}
+spec:
+  acme:
+    email: mail@kurza.nl
+    server: https://acme-v02.api.letsencrypt.org/directory
+    privateKeySecretRef:
+      name: letsencrypt-{{ $name }}-account
+    solvers:
+      - selector:
+          dnsZones:
+          {{- range $account.zones }}
+            - {{ .name }}
+          {{- end }}
+        dns01:
+          cloudflare:
+            apiTokenSecretRef:
+              name: cloudflare-{{ $name }}
+              key: {{ $account.tokenKey }}
+{{- range $account.zones }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ replace "." "-" .name }}-wildcard
+  namespace: public-ingress
+spec:
+  secretName: {{ replace "." "-" .name }}-tls
+  issuerRef:
+    name: letsencrypt-{{ $name }}
+    kind: ClusterIssuer
+  dnsNames: [{{ .name | quote }}, "*.{{ .name }}"]
+  privateKey:
+    rotationPolicy: Always
+    algorithm: ECDSA
+    size: 256
+{{- end }}
+{{- end }}

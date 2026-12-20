@@ -1,0 +1,18 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: showcase
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  sourceRepos:
+    - https://github.com/tenchi-of-darkness/showcase-portfolio.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: showcase-portfolio
+  clusterResourceWhitelist: []
+  namespaceResourceWhitelist:
+    - {group: apps, kind: Deployment}
+    - {group: "", kind: Service}
+    - {group: gateway.networking.k8s.io, kind: HTTPRoute}

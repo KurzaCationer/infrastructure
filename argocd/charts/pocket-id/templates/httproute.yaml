@@ -1,0 +1,27 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: pocket-id
+  namespace: pocket-id
+  labels:
+    infrastructure.kurza.nl/public-dns: 'true'
+spec:
+  parentRefs:
+  - group: gateway.networking.k8s.io
+    kind: Gateway
+    name: public
+    namespace: public-ingress
+    sectionName: kurza-nl-https
+  hostnames:
+  - {{ include "pocket-id.host" . }}
+  rules:
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /
+    backendRefs:
+    - group: ""
+      kind: Service
+      name: pocket-id
+      port: 1411
+      weight: 1

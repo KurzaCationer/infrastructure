@@ -1,0 +1,44 @@
+name: Pocket ID access
+description: Restrict a fresh installation before GitOps starts, or process an operator request
+inputs:
+  mode:
+    description: bootstrap, release, restrict or adopt
+    required: true
+  claim:
+    description: Expected PVC UID for operator actions
+    default: ''
+  token:
+    description: Provisioning machine account
+    required: true
+  operator_ip:
+    description: Dedicated operator addresses
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Validate WAF secret reference
+      id: waf
+      shell: bash
+      env:
+        IDS: ${{ env.TF_VAR_bitwarden_secret_ids }}
+      run: |
+        id=$(jq -er '.cf_waf_token | strings | select(test("^[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$"))' <<< "$IDS")
+        echo "id=$id" >> "$GITHUB_OUTPUT"
+    - name: Retrieve WAF credential
+      uses: bitwarden/sm-action@1238aae8fc64b212641190a9227c8a734ab1a793 # v3.0.1
+      id: token
+      with:
+        access_token: ${{ inputs.token }}
+        api_url: ${{ env.BW_API_URL }}
+        identity_url: ${{ env.BW_IDENTITY_API_URL }}
+        set_env: 'false'
+        secrets: |
+          ${{ steps.waf.outputs.id }} > CF_WAF_TOKEN
+    - name: Apply access restriction
+      shell: bash
+      env:
+        CF_WAF_TOKEN: ${{ steps.token.outputs.CF_WAF_TOKEN }}
+        POCKET_OPERATOR_IP: ${{ inputs.operator_ip }}
+        MODE: ${{ inputs.mode }}
+        CLAIM_UID: ${{ inputs.claim }}
+      run: python3 .github/scripts/pocket_waf.py "$MODE"

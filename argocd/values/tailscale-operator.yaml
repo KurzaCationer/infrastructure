@@ -1,0 +1,12 @@
+# The chart must not create the OAuth Secret or receive credential values.
+oauthSecretVolume:
+  secret:
+    secretName: operator-oauth
+operatorConfig:
+  hostname: kurza-k8s-operator
+  defaultTags:
+    - tag:kurza-k8s-operator
+proxyConfig:
+  defaultTags: tag:kurza-k8s-proxy
+apiServerProxyConfig:
+  mode: "false"

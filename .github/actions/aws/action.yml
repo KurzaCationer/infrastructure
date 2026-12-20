@@ -1,0 +1,10 @@
+name: AWS state access
+description: Obtain a fresh one-hour session for the state account using GitHub OIDC
+runs:
+  using: composite
+  steps:
+    - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+      with:
+        role-to-assume: ${{ env.AWS_IAM_ROLE }}
+        aws-region: ${{ env.TF_VAR_aws_region }}
+        allowed-account-ids: '154009488279'

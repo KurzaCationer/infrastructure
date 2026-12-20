@@ -1,0 +1,43 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: tailscale-operator
+  namespace: argocd
+  # Intentionally omit resources-finalizer.argocd.argoproj.io so deleting the
+  # root Application during destroy keeps the Tailscale operator, Ingress, and
+  # ProxyGroup intact until cleanup_bootstrap.py deletes them in order.
+spec:
+  project: default
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: tailscale
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 10
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 3m
+    syncOptions:
+    - ServerSideApply=true
+    - SkipDryRunOnMissingResource=true
+  sources:
+  - repoURL: https://pkgs.tailscale.com/helmcharts
+    chart: tailscale-operator
+    targetRevision: 1.106.6
+    helm:
+      releaseName: tailscale-operator
+      valueFiles:
+      - $values/argocd/values/tailscale-operator.yaml
+  - repoURL: https://github.com/KurzaCationer/infrastructure.git
+    targetRevision: main
+    path: argocd/charts/tailscale-operator
+    helm:
+      valuesObject:
+        organizationId: {{ required "Missing organization" .Values.organizationId | quote }}
+  - repoURL: https://github.com/KurzaCationer/infrastructure.git
+    targetRevision: main
+    ref: values

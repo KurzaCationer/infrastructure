@@ -1,57 +1,31 @@
-# Setup
+# Prepare the installation
 
-Configure AWS, Hetzner Cloud, Bitwarden Secrets Manager, Tailscale and GitHub
-Actions before deploying. Public endpoints also require the
-[Cloudflare settings](operations.md#application-ingress).
+Use this checklist before the first [Deploy](../.github/workflows/deploy.yml). The workflows target `KurzaCationer/infrastructure` on `main`. If a previous installation exists, start with [cutover](operations.md#cutover).
 
-## AWS state
+## 1. Prepare hosting and state
 
-The S3 bucket and IAM role are managed outside this repository.
+- **Hetzner.** Check CAX21 capacity in `nbg1` and independent [console access](access.md#hetzner-console-recovery). Use an existing matching Leap Micro ARM snapshot or request a billable build during installation.
+- **AWS.** Create a private, versioned, encrypted S3 bucket. Configure a one-hour [GitHub OIDC role](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-aws) for the repository’s `main` ref and audience `sts.amazonaws.com`. The [AWS action](../.github/actions/aws/action.yml) requires account `154009488279`.
+- **State access.** Allow bucket listing for `cluster/`, `bootstrap/` and `identity/`. Grant read/write on each `terraform.tfstate` and `cluster/deployment-status`. Allow read, write and delete on the three `terraform.tfstate.tflock` files. Include KMS permissions if applicable. [S3 backend permissions](https://developer.hashicorp.com/terraform/language/backend/s3#permissions-required)
 
-- Enable bucket versioning and encryption; block public access.
-- Allow GitHub OIDC audience `sts.amazonaws.com` and subject
-  `repo:OWNER/REPOSITORY:ref:refs/heads/DEFAULT_BRANCH`.
-- Grant `s3:ListBucket` for `cluster/*`, `bootstrap/*` and `identity/*`;
-  `s3:GetObject`/`s3:PutObject` for each `terraform.tfstate`;
-  and `s3:GetObject`/`s3:PutObject`/`s3:DeleteObject` for each
-  `terraform.tfstate.tflock`.
-- Grant KMS access if the bucket uses a customer-managed key.
+## 2. Configure private access
 
-The workflow restricts AWS authentication to account `154009488279`.
-Changing accounts also requires updating `allowed-account-ids` in
-[terraform-layer.yml](../.github/workflows/terraform-layer.yml).
+Enable MagicDNS and HTTPS certificates. Reserve `svc:argocd`. Restrict both federations to this repository’s `main` branch.
 
-## Tailscale
-
-Enable MagicDNS and HTTPS certificates. Reserve the Service name `argocd`.
-
-| Identity | Permissions | Tag |
+| Tailscale identity | Access | Tag |
 | --- | --- | --- |
-| GitHub runner federation | Writable `auth_keys` | `tag:ci` |
-| Node enrollment federation | Writable `auth_keys` | `tag:kurza-cluster` |
-| Kubernetes operator OAuth client | Write: General / Services, Devices / Core, Keys / Auth Keys | `tag:kurza-k8s-operator` |
-
-Restrict both federated identities to this repository's default branch.
-Record each client ID and configured audience in GitHub.
+| Runner federation | Write auth keys | `tag:ci` |
+| Node federation | Write auth keys | `tag:kurza-cluster` |
+| Operator OAuth client | Write Services, Devices Core and Auth Keys | `tag:kurza-k8s-operator` |
 
 ### Cluster access policy
 
-Cloud-init starts [Tailscale SSH](https://tailscale.com/docs/features/tailscale-ssh)
-before Terraform connects. Keep `enable_tailscale_ssh = true` and both public
-firewall sources null in [main.tf](../terraform/cluster/main.tf). Port 22 on
-the node's Tailscale address is handled by `tailscaled`. A network grant permits
-the connection and a separate SSH rule authorizes the Unix login. Port 6443
-still requires Kubernetes credentials.
+Allow the runner and operator to reach TCP 22 and 6443. [Tailscale SSH](https://tailscale.com/docs/features/tailscale-ssh) also needs a login rule. Only CI gets unattended root access. Operators authenticate interactively. Keep public SSH and API access closed.
 
-The example uses the tailnet owner as the operator. Use an explicit group of
-approved operators if needed and test each login. Only the runner gets
-unattended root access. A tagged source cannot complete an interactive
-`check`. Restrict who can assign `tag:ci` or change the federation trust.
+<details>
+<summary>Example tailnet policy and tests</summary>
 
-Merge the relevant entries into the policy maintained for your tailnet.
-Replace `you@example.com` with the owner's actual login. Review existing grants,
-ACLs and SSH rules for wider access, including wildcard rules. Adding a narrow
-grant leaves wider ones in effect.
+Merge these entries into the existing policy. Replace `you@example.com` with the tailnet owner’s login. Adapt the owner rules and tests together if using an operator group.
 
 ```json
 {
@@ -106,66 +80,40 @@ grant leaves wider ones in effect.
 }
 ```
 
-Use a dedicated proxy tag if additional proxies need different access.
+</details>
 
-Run the [policy tests](https://tailscale.com/docs/reference/syntax/policy-file#tests)
-against the complete policy in Tailscale before deployment. The `deny` entries
-are assertions. They do not revoke access. Confirm the tested revision is live
-and check the attached Hetzner firewall for any public TCP 22 or 6443 rule,
-including IPv6 and port ranges. Verify [console recovery](access.md#hetzner-console-recovery)
-before changing access and follow the [rebuild checks](access.md#rebuild-verification).
+Run the [policy tests](https://tailscale.com/docs/reference/syntax/policy-file#tests) on the complete policy. Deny assertions cannot revoke broader grants. Stop if unauthorized sources have access.
 
-## Bitwarden
+## 3. Prepare Cloudflare and Bitwarden
 
-Store the Hetzner Read & Write API token, SSH public key and matching unencrypted
-private key in Secrets Manager. Keep both SSH inputs for kube-hetzner and the
-Terraform provisioners. Supplying the key does not establish how a session
-authenticated. Store the Tailscale operator OAuth client ID and
-secret as separate records. Create an identity project for generated secrets.
-Store a dedicated Cloudflare WAF token in Bitwarden with Zone Read and Zone
-WAF Edit limited to the zone serving Pocket ID. Actions resolves the zone
-from the Pocket ID HTTPRoute and the zones visible to this token.
+Use [Full (strict)](https://developers.cloudflare.com/ssl/origin-configuration/ssl-modes/full-strict/), Universal SSL and proxied DNS. Keep interactive challenges and Rocket Loader off the login endpoints.
 
-| Machine account token | Required access |
+| Store in Bitwarden Secrets Manager | Reference |
 | --- | --- |
-| `BWS_ACCESS_TOKEN` | Read cluster credentials and Cloudflare WAF token; read/write identity project |
-| `BWS_OPERATOR_ACCESS_TOKEN` | Read operator OAuth credentials, Cloudflare DNS token and identity project |
+| Hetzner read/write token, SSH public key and matching unencrypted private key for provisioning | `BWS_SECRET_IDS` below |
+| Dedicated Pocket ID token with Zone Read and Zone WAF Edit for the login zone | `cf_waf_token` below |
+| Two DNS tokens with Zone Read and DNS Edit for their respective zones | [Ingress values](../argocd/charts/public-ingress/values.yaml) |
+| Separate Tailscale operator client ID and secret | [Operator values](../argocd/charts/tailscale-operator/values.yaml) |
 
-## GitHub Actions settings
+Create an identity project for generated secrets. Check the [machine account permissions](security.md#bitwarden-access) and verify that the chart references identify the intended records. The branch expects Bitwarden US.
 
-Configure repository Actions secrets and variables:
+## 4. Set GitHub Actions inputs
 
-| Type | Name | Value |
-| --- | --- | --- |
-| Variable | `TF_STATE_BUCKET` | Existing S3 bucket |
-| Variable | `AWS_REGION` | Bucket region |
-| Variable | `AWS_IAM_ROLE` | GitHub OIDC role ARN |
-| Secret | `INFRASTRUCTURE_VARIABLE_TOKEN` | Fine-grained PAT limited to this repository, with Variables read/write |
-| Variable | `HCLOUD_INITIALIZED` | Workflow-managed; absent or `false` until initialization succeeds |
-| Secret | `BWS_ACCESS_TOKEN` | Provisioning machine-account token |
-| Secret | `BWS_OPERATOR_ACCESS_TOKEN` | Operator machine-account token |
-| Secret | `POCKET_OPERATOR_IP` | Public IPv4 and/or IPv6 addresses used exclusively by the enrollment operator, one per line |
-| Variable | `BWS_ORGANIZATION_ID` | Organization UUID |
-| Variable | `BWS_IDENTITY_PROJECT_ID` | Identity project UUID |
-| Variable | `BWS_SECRET_IDS` | Cluster credential and WAF token UUIDs, JSON below |
-| Variable | `BWS_OPERATOR_SECRET_IDS` | OAuth credential UUIDs; JSON below |
-| Variable | `BWS_OPERATOR_ACCESS_TOKEN_REVISION` | Positive integer; increment on rotation; default `1` |
-| Variable | `TS_MAGICDNS_DOMAIN` | Tailnet domain, e.g. `example-tailnet.ts.net` |
-| Variable | `TS_CLIENT_ID` | Runner federation client ID |
-| Variable | `TS_AUDIENCE` | Runner federation audience |
-| Variable | `TS_NODE_CLIENT_ID` | Node federation client ID |
-| Variable | `TS_NODE_AUDIENCE` | Node federation audience |
-| Variable | `BWS_API_URL` | Optional; default `https://api.bitwarden.com` |
-| Variable | `BWS_IDENTITY_API_URL` | Optional; default `https://identity.bitwarden.com` |
+| Repository secrets | Value |
+| --- | --- |
+| `BWS_ACCESS_TOKEN` | Provisioning machine account token |
+| `BWS_OPERATOR_ACCESS_TOKEN` | Shared in-cluster reader token |
+| `POCKET_OPERATOR_IP` | Dedicated public operator IPs, one per line. Include IPv4 and IPv6 if used. No CIDRs. |
 
-Create `INFRASTRUCTURE_VARIABLE_TOKEN` once using a fine-grained personal access
-token with repository **Variables: read and write** permission. The built-in
-`GITHUB_TOKEN` cannot be granted that permission. Keep the token valid (rotate it
-before expiration); initialization checks variable write access before building.
-The workflows create and update `HCLOUD_INITIALIZED` automatically. Do not set it
-to `true` manually to bypass initialization.
-
-`BWS_SECRET_IDS`:
+| Repository variables | Value |
+| --- | --- |
+| `TF_STATE_BUCKET`, `AWS_REGION`, `AWS_IAM_ROLE` | Bucket name, region and role ARN |
+| `BWS_ORGANIZATION_ID`, `BWS_IDENTITY_PROJECT_ID` | Organization and identity project UUIDs |
+| `BWS_OPERATOR_ACCESS_TOKEN_REVISION` | Positive integer, initially `1`. Increment on rotation. |
+| `TS_MAGICDNS_DOMAIN` | Tailnet suffix ending in `.ts.net` |
+| `TS_CLIENT_ID`, `TS_AUDIENCE` | Runner federation |
+| `TS_NODE_CLIENT_ID`, `TS_NODE_AUDIENCE` | Node federation |
+| `BWS_SECRET_IDS` | JSON object with record UUIDs as shown below |
 
 ```json
 {
@@ -176,50 +124,8 @@ to `true` manually to bypass initialization.
 }
 ```
 
-`BWS_OPERATOR_SECRET_IDS`:
+Leave `BWS_API_URL` and `BWS_IDENTITY_API_URL` unset for US defaults. Changing those variables alone leaves [the operator](../argocd/root/templates/bitwarden-operator.yaml) on US endpoints. [Manifest validation](../tests/check_manifests.py) also expects US values.
 
-```json
-{
-  "client_id": "CLIENT_ID_SECRET_UUID",
-  "client_secret": "CLIENT_SECRET_SECRET_UUID"
-}
-```
+## 5. Check readiness
 
-For Bitwarden EU, use `https://api.bitwarden.eu` and
-`https://identity.bitwarden.eu`.
-
-## Deployment
-
-Configure the Cloudflare settings above before initialization. Reserve one
-custom WAF rule slot and keep the ExternalDNS token separate. Bootstrap checks
-the enrollment rule before installing Argo CD on a fresh cluster.
-
-Build a matching snapshot with **Hetzner Cloud Initialization** before the first
-apply. Select ARM for the current `cax21` default; non-`cax` types use x86.
-See [image builds](../terraform/cluster/hcloud-init/README.md).
-
-Successful initialization sets `HCLOUD_INITIALIZED=true` and automatically
-triggers **Terraform Apply** on the default branch. Pushes and merges to `main`
-also deploy while this variable is `true`; manual applies use the same gate.
-Pull requests only validate and do not receive the lifecycle token.
-Configure Argo CD repository read credentials if a Git source is private.
-
-## Deployment queue
-
-Initialization, Terraform deployment, Pocket ID enrollment and destroy share
-the `terraform-deploy` concurrency group. One operation can run and one can
-wait. A new eligible request can replace the waiting request even across
-workflows. It never cancels the active operation. Check Actions and resubmit a
-displaced manual operation if still needed.
-
-Change detection runs outside the lock. PRs, test-only or documentation-only
-changes and unsuccessful initialization events cannot replace a pending apply.
-Once admitted, deployment checks out the latest `main` commit and uses it for
-all validation and [ordered applies](development.md#reconciliation-on-main).
-The workflow reads `HCLOUD_INITIALIZED` live under the lock and each layer
-rechecks it, including retries. Missing, `false` or `destroying` values block
-deployment. API errors stop the run.
-
-Complete [Pocket ID administrator enrollment](pocket-id.md#administrator-enrollment)
-after bootstrap. Release runs the identity layer automatically. Verify
-[cluster and Argo CD access](access.md).
+Confirm Argo CD can read both source repositories, [Validate](../.github/workflows/validate.yml) passed, and the target state is appropriate for [installation](operations.md#cutover). Stop if any account, domain or credential points to a different installation.

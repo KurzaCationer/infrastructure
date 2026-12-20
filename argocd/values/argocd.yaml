@@ -1,0 +1,60 @@
+# Shared Argo CD configuration used by both Terraform initial bootstrap and
+# GitOps self-management (argocd/root/templates/argocd.yaml).
+# Do NOT declare configs.cm["oidc.config"] here (owned by terraform-identity via SSA).
+# Do NOT declare extraObjects here (tailscale-operator owns the Tailscale Ingress and ProxyGroup).
+fullnameOverride: argocd
+
+global:
+  # Disable chart-wide NetworkPolicies because argocd-server's template emits
+  # an allow-all ingress rule ({}). Re-enable internal component policies below;
+  # argocd/charts/network-policies owns argocd-server's restricted ingress.
+  networkPolicy:
+    create: false
+
+controller:
+  networkPolicy:
+    create: true
+repoServer:
+  networkPolicy:
+    create: true
+redis:
+  networkPolicy:
+    create: true
+
+# One replica per component for the single-node cluster.
+redis-ha:
+  enabled: false
+dex:
+  enabled: false
+notifications:
+  enabled: false
+
+configs:
+  params:
+    # Tailscale terminates HTTPS and forwards HTTP to the ClusterIP service.
+    server.insecure: true
+  cm:
+    admin.enabled: true
+    users.anonymous.enabled: false
+    # Wait for Pocket ID secrets before starting the workload.
+    resource.customizations.health.k8s.bitwarden.com_BitwardenSecret: |
+      if obj.status ~= nil and obj.status.conditions ~= nil then
+        for _, condition in ipairs(obj.status.conditions) do
+          if condition.type == "SuccessfulSync" and condition.status == "True" then
+            return {status = "Healthy", message = "Secrets synchronized"}
+          end
+        end
+      end
+      return {status = "Progressing", message = "Waiting for Bitwarden secret synchronization"}
+  rbac:
+    policy.default: ""
+    scopes: '[groups]'
+    policy.csv: |
+      g, argocd-admins, role:admin
+
+server:
+  replicas: 1
+  service:
+    type: ClusterIP
+  ingress:
+    enabled: false

@@ -1,27 +1,17 @@
-# Pocket ID encryption key
+# Preserve the Pocket ID encryption key
 
-Keep `pocket-id-encryption-key` in Bitwarden for the lifetime of the Pocket ID
-database. Back up the key with the data; restoring data requires the matching key.
-The key also exists in bootstrap Terraform state.
+A database and its encryption key must travel together. The key lives in Bitwarden, bootstrap state and the [encrypted backup](pocket-id.md#recovery-and-upgrades). The provisioning API key and Argo CD client secret serve different purposes.
 
 ## Recovery
 
-If state is lost and the Bitwarden record survives, import it before applying:
+If the Bitwarden record survives but its resource is missing from state, confirm the record matches the database. [Pause changes](operations.md#pause-and-resume) where available and initialize the [bootstrap backend and inputs](development.md#bootstrap). Import by UUID in a private terminal.
 
-```sh
-terraform -chdir=terraform/bootstrap import bitwarden-secrets_secret.pocket_id_encryption EXISTING_BITWARDEN_SECRET_UUID
+```bash
+terraform -chdir=terraform/layers/02-bootstrap import bitwarden-secrets_secret.pocket_id_encryption EXISTING_BITWARDEN_SECRET_UUID
 ```
 
-Requires the [bootstrap inputs and credentials](development.md#bootstrap).
-Keep key values out of Git, command history and logs.
-
-Do not replace the key during ordinary credential rotation. Any key change
-requires a supported Pocket ID migration and a recoverable copy of the original
-key and data.
+Review a private plan before applying anything. Stop if it would replace the key. If the record is gone, preserve the volume and recover using the matching archive. Generating a new value cannot recover existing data.
 
 ## Retirement
 
-Bootstrap destroy deletes the Bitwarden record and the Pocket ID namespace,
-including the database volume claim. The volume's reclaim policy determines
-whether Kubernetes deletes the underlying disk. If you need to restore Pocket ID,
-save both the database and its matching key before [teardown](operations.md#destroy).
+Bootstrap teardown removes the Bitwarden record and the Pocket ID namespace. Deleting the namespace can delete the claim and underlying disk even with Argo CD pruning disabled. [Verify the backup](pocket-id.md#verify-recovery-before-maintenance) first unless the data is intentionally being retired.
