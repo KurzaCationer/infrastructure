@@ -99,7 +99,10 @@ def empty_state_bytes() -> bytes:
 
 def validate_inputs() -> None:
     env = os.environ
-    if env.get("GITHUB_REF") != "refs/heads/main":
+    if env.get("PROFILE") == "test-ephemeral":
+        import environment_profile
+        environment_profile.require_ci_apply_authorization("test-ephemeral", env.get("REHEARSAL_ENV", ""), env=env)
+    elif env.get("GITHUB_REF") != "refs/heads/main":
         sys.exit("Use main.")
     if env.get("GITHUB_EVENT_NAME") != "workflow_dispatch":
         sys.exit("Disaster-recovery reset requires a manual workflow_dispatch run.")

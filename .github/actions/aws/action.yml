@@ -7,4 +7,4 @@ runs:
       with:
         role-to-assume: ${{ env.AWS_IAM_ROLE }}
         aws-region: ${{ env.TF_VAR_aws_region }}
-        allowed-account-ids: '154009488279'
+        allowed-account-ids: ${{ env.AWS_ACCOUNT_ID || '154009488279' }}

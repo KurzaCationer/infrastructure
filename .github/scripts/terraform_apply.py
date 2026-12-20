@@ -72,6 +72,21 @@ def inspect_plan(plan, *, established=False):
     print("Plan changes:", counts)
 
 
+def is_capacity_error(raw):
+    """Return True only for unmistakable Hetzner capacity or placement exhaustion errors."""
+    if not raw:
+        return False
+    text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
+    patterns = (
+        r"resource_unavailable",
+        r"error during placement",
+        r"server type .* is unavailable",
+        r"no capacity.*(?:nbg1|fsn1|hel1|location)",
+        r"location .* temporarily unavailable",
+    )
+    return any(re.search(pattern, text, flags=re.IGNORECASE) for pattern in patterns)
+
+
 def print_error_diagnostics(raw):
     if not raw:
         return
@@ -186,6 +201,56 @@ def run(operation):
             os.unlink(PLAN)
 
 
+def apply_cluster_with_fallback(locations):
+    """Try ordered Hetzner locations on capacity-only failures while cluster state stays empty."""
+    if current_layer() != "cluster":
+        sys.exit("Location fallback is supported only for the cluster layer.")
+    if os.getenv("TF_VAR_profile") != "test-ephemeral":
+        sys.exit("Location fallback is restricted to test-ephemeral runs.")
+    for index, loc in enumerate(locations):
+        os.environ["TF_VAR_location"] = loc
+        print(f"Attempting cluster apply in location '{loc}' ({index + 1}/{len(locations)})", flush=True)
+        if os.path.exists(PLAN):
+            sys.exit("A saved deployment plan already exists. Review it before continuing.")
+        os.umask(0o077)
+        try:
+            terraform("plan", *OPTIONS, f"-out={PLAN}")
+            try:
+                inspect_plan(json.loads(terraform("show", "-json", PLAN)),
+                             established=os.getenv("STATUS") == "enabled")
+            except (ValueError, KeyError, TypeError, RecursionError):
+                sys.exit("Cannot inspect the saved Terraform plan. Apply blocked.")
+            result = subprocess.run(
+                ["terraform", "apply", "-json", *OPTIONS, PLAN],
+                stderr=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+            )
+            if result.returncode == 0:
+                if os.environ.get("GITHUB_OUTPUT"):
+                    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+                        print(f"location={loc}", file=out)
+                if os.environ.get("GITHUB_STEP_SUMMARY"):
+                    with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                        summary.write(f"- **Hetzner location**: `{loc}`\n")
+                return loc
+            print_error_diagnostics(result.stdout)
+            if Path("errored.tfstate").exists():
+                sys.exit("Emergency Terraform state exists on the runner. Stop retries and recover state "
+                         "privately. Never upload plaintext state to Actions artifacts.")
+            can_retry = (
+                index + 1 < len(locations)
+                and is_capacity_error(result.stdout)
+                and not has_managed_resources()
+            )
+            if not can_retry:
+                sys.exit(f"Terraform apply failed in cluster (location={loc}). Inspect privately before retrying.")
+            print(f"Capacity failure in '{loc}' with empty cluster state; trying '{locations[index + 1]}'.", flush=True)
+        finally:
+            if os.path.isfile(PLAN):
+                os.unlink(PLAN)
+    sys.exit("All Hetzner locations failed due to capacity limits.")
+
+
 def _execute(operation):
     os.umask(0o077)
     if operation == "preflight":
@@ -205,14 +270,23 @@ def _execute(operation):
 
 
 if __name__ == "__main__":
-    operation, layer = sys.argv[1:]
+    operation, layer = sys.argv[1], sys.argv[2]
     if layer not in LAYER_DIRS:
         sys.exit("Unknown layer")
-    if operation in ("apply", "check-state"):
+    if operation in ("apply", "apply-fallback", "check-state"):
+        if os.getenv("TF_VAR_profile") == "test-ephemeral":
+            import environment_profile
+            environment_profile.require_ci_apply_authorization("test-ephemeral", os.getenv("REHEARSAL_ENV", ""))
         # Only installation and explicit enrollment/reconciliation may create protected identity objects.
         if layer == "identity" and operation == "apply" and os.getenv("MODE") in {"release", "adopt", "reconcile-identity"}:
             os.environ["STATUS"] = "enrollment"
         elif os.getenv("STATUS") not in {"disabled", "installing", "enabled"}:
             sys.exit("Missing deployment context. Apply blocked.")
     os.chdir(Path(__file__).resolve().parents[2] / "terraform" / "layers" / LAYER_DIRS[layer])
-    run(operation)
+    if operation == "apply-fallback":
+        locs = [loc.strip() for loc in os.getenv("LOCATION_CANDIDATES", "nbg1,fsn1,hel1").split(",") if loc.strip()]
+        if not locs or any(loc not in {"nbg1", "fsn1", "hel1"} for loc in locs):
+            sys.exit("Invalid LOCATION_CANDIDATES.")
+        apply_cluster_with_fallback(locs)
+    else:
+        run(operation)

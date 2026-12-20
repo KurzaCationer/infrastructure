@@ -15,6 +15,13 @@ runs:
   using: composite
   steps:
     - uses: ./.github/actions/aws
+    - name: Validate environment profile isolation
+      if: inputs.operation != 'pause' && inputs.operation != 'restrict'
+      shell: bash
+      env:
+        PROFILE: ${{ env.PROFILE || 'production' }}
+        REHEARSAL_ENV: ${{ env.REHEARSAL_ENV || 'production' }}
+      run: python3 .github/scripts/environment_profile.py validate --profile "$PROFILE" --environment "$REHEARSAL_ENV" --check-env
     - name: Check deployment status and request
       id: gate
       shell: bash

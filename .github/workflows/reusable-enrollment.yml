@@ -1,0 +1,101 @@
+name: Reusable Pocket ID Enrollment
+on:
+  workflow_call:
+    inputs:
+      profile:
+        type: string
+        required: true
+      environment:
+        type: string
+        required: true
+      target_ref:
+        type: string
+        required: true
+      ci_tag:
+        type: string
+        required: true
+      action:
+        type: string
+        required: true
+      claim_uid:
+        type: string
+        required: true
+      maintenance_run:
+        type: string
+        default: ''
+    secrets:
+      POCKET_OPERATOR_IP:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  enrollment:
+    if: >-
+      (inputs.profile == 'production' && inputs.environment == 'production') ||
+      (inputs.profile == 'test-ephemeral' && inputs.environment == 'recovery-test')
+    environment: ${{ inputs.environment }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      PROFILE: ${{ inputs.profile }}
+      REHEARSAL_ENV: ${{ inputs.environment }}
+      TF_VAR_profile: ${{ inputs.profile }}
+      TF_VAR_allow_test_ephemeral_apply: ${{ inputs.profile == 'test-ephemeral' && 'true' || 'false' }}
+      TF_IN_AUTOMATION: 'true'
+      CLAIM_UID: ${{ inputs.claim_uid }}
+      MAINTENANCE_RUN: ${{ inputs.maintenance_run }}
+      MODE: ${{ inputs.action }}
+      PYTHONPATH: .github/scripts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.target_ref }}
+          persist-credentials: false
+      - name: Load profile settings and verify CI tag
+        env:
+          EXPECTED_CI_TAG: ${{ inputs.ci_tag }}
+        run: python3 .github/scripts/environment_profile.py github-env --profile "$PROFILE" --environment "$REHEARSAL_ENV" --expected-ci-tag "$EXPECTED_CI_TAG" --require-apply-auth
+      - uses: ./.github/actions/prepare
+        with:
+          operation: ${{ inputs.action }}
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
+        with:
+          version: '1.106.6'
+          oauth-client-id: ${{ vars.TS_CLIENT_ID }}
+          audience: ${{ vars.TS_AUDIENCE }}
+          tags: ${{ inputs.ci_tag }}
+      - name: Confirm the maintenance target and pause deployment
+        if: inputs.action == 'pause'
+        run: |
+          python3 .github/scripts/pocket_waf.py pause
+          python3 .github/scripts/lifecycle.py pause
+          echo "Resume with Deploy using maintenance_run=$GITHUB_RUN_ID" >> "$GITHUB_STEP_SUMMARY"
+      - uses: ./.github/actions/aws
+        if: inputs.action != 'pause' && inputs.action != 'reconcile-identity'
+      - uses: ./.github/actions/pocket
+        if: inputs.action != 'pause' && inputs.action != 'reconcile-identity'
+        with:
+          mode: ${{ inputs.action }}
+          claim: ${{ inputs.claim_uid }}
+          operator_ip: ${{ secrets.POCKET_OPERATOR_IP }}
+      - name: Verify public access
+        id: verify
+        if: inputs.action != 'pause'
+        run: python3 .github/scripts/pocket_waf.py verify
+      - uses: ./.github/actions/aws
+        if: steps.verify.outputs.approved == 'true'
+      - name: Provision SSO for the approved installation
+        if: steps.verify.outputs.approved == 'true'
+        run: python3 .github/scripts/terraform_apply.py apply identity
+      - name: Warn when identity reconciliation failed after public release
+        if: failure() && steps.verify.outputs.approved == 'true'
+        run: |
+          echo "::warning::Pocket ID remains publicly reachable while 03-identity still requires reconciliation."
+          echo "### Identity reconciliation incomplete" >> "$GITHUB_STEP_SUMMARY"
+          echo "Pocket ID public access was verified as open, but applying \`03-identity\` failed. Check the failure privately and reconcile SSO before treating the installation as complete." >> "$GITHUB_STEP_SUMMARY"

@@ -61,8 +61,18 @@ def crd_exists(kubeconfig, crd_name):
     return bool(result.stdout.strip())
 
 
+def cleanup_targets():
+    ingress_name = os.environ.get("TS_INGRESS_NAME", INGRESS_NAME)
+    proxy_group_name = os.environ.get("TS_PROXY_GROUP_NAME", PROXY_GROUP_NAME)
+    return (
+        ("applications.argoproj.io", ["application.argoproj.io", ROOT_APPLICATION, f"--namespace={ARGOCD_NAMESPACE}", "--timeout=300s"]),
+        (None, ["ingress", ingress_name, f"--namespace={ARGOCD_NAMESPACE}", "--timeout=120s"]),
+        ("proxygroups.tailscale.com", ["proxygroup.tailscale.com", proxy_group_name, "--timeout=120s"]),
+    )
+
+
 def delete_resources(kubeconfig):
-    for crd_name, args in CLEANUP_TARGETS:
+    for crd_name, args in cleanup_targets():
         if crd_name and not crd_exists(kubeconfig, crd_name):
             print(f"CRD {crd_name} absent; skipping {args[0]}/{args[1]}.", flush=True)
             continue

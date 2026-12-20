@@ -1,0 +1,107 @@
+name: Reusable Destroy
+on:
+  workflow_call:
+    inputs:
+      profile:
+        type: string
+        required: true
+      environment:
+        type: string
+        required: true
+      target_ref:
+        type: string
+        required: true
+      ci_tag:
+        type: string
+        required: true
+      confirmation:
+        type: string
+        required: true
+      recovery:
+        type: string
+        required: true
+    secrets:
+      ESO_AWS_ACCESS_KEY_ID:
+        required: true
+      ESO_AWS_SECRET_ACCESS_KEY:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  destroy:
+    if: >-
+      ((inputs.profile == 'production' && inputs.environment == 'production') ||
+       (inputs.profile == 'test-ephemeral' && inputs.environment == 'recovery-test')) &&
+      inputs.confirmation == 'destroy' &&
+      (inputs.recovery == 'verified' || inputs.recovery == 'retire')
+    environment: ${{ inputs.environment }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 225
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      PROFILE: ${{ inputs.profile }}
+      REHEARSAL_ENV: ${{ inputs.environment }}
+      TF_VAR_profile: ${{ inputs.profile }}
+      TF_VAR_allow_test_ephemeral_apply: ${{ inputs.profile == 'test-ephemeral' && 'true' || 'false' }}
+      TF_IN_AUTOMATION: 'true'
+      TF_VAR_eso_aws_credentials_revision: ${{ vars.ESO_AWS_CREDENTIALS_REVISION || '1' }}
+      CONFIRMATION: ${{ inputs.confirmation }}
+      RECOVERY: ${{ inputs.recovery }}
+      PYTHONPATH: .github/scripts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: source
+        with:
+          ref: ${{ inputs.target_ref }}
+          persist-credentials: false
+      - name: Load profile settings and verify CI tag
+        env:
+          EXPECTED_CI_TAG: ${{ inputs.ci_tag }}
+          REVISION: ${{ steps.source.outputs.commit }}
+        run: python3 .github/scripts/environment_profile.py github-env --profile "$PROFILE" --environment "$REHEARSAL_ENV" --expected-ci-tag "$EXPECTED_CI_TAG" --revision "$REVISION" --require-apply-auth
+      - uses: ./.github/actions/prepare
+        with:
+          operation: destroy
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
+        with:
+          version: '1.106.6'
+          oauth-client-id: ${{ vars.TS_CLIENT_ID }}
+          audience: ${{ vars.TS_AUDIENCE }}
+          tags: ${{ inputs.ci_tag }}
+      - uses: ./.github/actions/aws
+      - name: Check access to all populated layers before disabling deployments
+        env:
+          TF_VAR_eso_aws_access_key_id: ${{ secrets.ESO_AWS_ACCESS_KEY_ID }}
+          TF_VAR_eso_aws_secret_access_key: ${{ secrets.ESO_AWS_SECRET_ACCESS_KEY }}
+        timeout-minutes: 45
+        run: |
+          for layer in identity bootstrap cluster; do
+            python3 .github/scripts/terraform_apply.py preflight "$layer"
+          done
+      - uses: ./.github/actions/aws
+      - name: Block deployments until teardown completes
+        run: python3 .github/scripts/lifecycle.py begin-destroy
+      - name: Destroy identity
+        timeout-minutes: 50
+        run: python3 .github/scripts/terraform_apply.py destroy identity
+      - uses: ./.github/actions/aws
+      - name: Clean up GitOps root and Tailscale ingress resources
+        timeout-minutes: 15
+        run: python3 .github/scripts/cleanup_bootstrap.py
+      - name: Destroy bootstrap
+        timeout-minutes: 50
+        env:
+          TF_VAR_eso_aws_access_key_id: ${{ secrets.ESO_AWS_ACCESS_KEY_ID }}
+          TF_VAR_eso_aws_secret_access_key: ${{ secrets.ESO_AWS_SECRET_ACCESS_KEY }}
+        run: python3 .github/scripts/terraform_apply.py destroy bootstrap
+      - uses: ./.github/actions/aws
+      - name: Destroy cluster
+        timeout-minutes: 50
+        run: python3 .github/scripts/terraform_apply.py destroy cluster
+      - name: Leave automatic deployment disabled
+        run: python3 .github/scripts/lifecycle.py finish-destroy

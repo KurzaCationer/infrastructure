@@ -27,59 +27,12 @@ jobs:
     if: >-
       github.ref == 'refs/heads/main' && inputs.confirmation == 'destroy' &&
       (inputs.recovery == 'verified' || inputs.recovery == 'retire')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 225
-    env:
-      TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
-      TF_IN_AUTOMATION: 'true'
-      AWS_IAM_ROLE: ${{ vars.AWS_IAM_ROLE }}
-      TF_VAR_state_bucket: ${{ vars.TF_STATE_BUCKET }}
-      TF_VAR_aws_region: ${{ vars.AWS_REGION }}
-      TF_VAR_tailscale_magicdns_domain: ${{ vars.TS_MAGICDNS_DOMAIN }}
-      TF_VAR_eso_aws_credentials_revision: ${{ vars.ESO_AWS_CREDENTIALS_REVISION || '1' }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: refs/heads/main
-          persist-credentials: false
-      - uses: ./.github/actions/prepare
-        with:
-          operation: destroy
-      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
-        with:
-          version: '1.106.6'
-          oauth-client-id: ${{ vars.TS_CLIENT_ID }}
-          audience: ${{ vars.TS_AUDIENCE }}
-          tags: tag:ci
-      - uses: ./.github/actions/aws
-      - name: Check access to all populated layers before disabling deployments
-        env:
-          TF_VAR_eso_aws_access_key_id: ${{ secrets.ESO_AWS_ACCESS_KEY_ID }}
-          TF_VAR_eso_aws_secret_access_key: ${{ secrets.ESO_AWS_SECRET_ACCESS_KEY }}
-        timeout-minutes: 45
-        run: |
-          for layer in identity bootstrap cluster; do
-            python3 .github/scripts/terraform_apply.py preflight "$layer"
-          done
-      - uses: ./.github/actions/aws
-      - name: Block deployments until teardown completes
-        run: python3 .github/scripts/lifecycle.py begin-destroy
-      - name: Destroy identity
-        timeout-minutes: 50
-        run: python3 .github/scripts/terraform_apply.py destroy identity
-      - uses: ./.github/actions/aws
-      - name: Clean up GitOps root and Tailscale ingress resources
-        timeout-minutes: 15
-        run: python3 .github/scripts/cleanup_bootstrap.py
-      - name: Destroy bootstrap
-        timeout-minutes: 50
-        env:
-          TF_VAR_eso_aws_access_key_id: ${{ secrets.ESO_AWS_ACCESS_KEY_ID }}
-          TF_VAR_eso_aws_secret_access_key: ${{ secrets.ESO_AWS_SECRET_ACCESS_KEY }}
-        run: python3 .github/scripts/terraform_apply.py destroy bootstrap
-      - uses: ./.github/actions/aws
-      - name: Destroy cluster
-        timeout-minutes: 50
-        run: python3 .github/scripts/terraform_apply.py destroy cluster
-      - name: Leave automatic deployment disabled
-        run: python3 .github/scripts/lifecycle.py finish-destroy
+    uses: ./.github/workflows/reusable-destroy.yml
+    with:
+      profile: production
+      environment: production
+      target_ref: refs/heads/main
+      ci_tag: tag:ci
+      confirmation: ${{ inputs.confirmation }}
+      recovery: ${{ inputs.recovery }}
+    secrets: inherit

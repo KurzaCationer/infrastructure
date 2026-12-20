@@ -18,6 +18,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
   id-token: write
 
 concurrency:
@@ -27,56 +28,13 @@ concurrency:
 jobs:
   enrollment:
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 75
-    env:
-      TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
-      TF_IN_AUTOMATION: 'true'
-      AWS_IAM_ROLE: ${{ vars.AWS_IAM_ROLE }}
-      TF_VAR_state_bucket: ${{ vars.TF_STATE_BUCKET }}
-      TF_VAR_aws_region: ${{ vars.AWS_REGION }}
-      CLAIM_UID: ${{ inputs.claim_uid }}
-      MODE: ${{ inputs.action }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: refs/heads/main
-          persist-credentials: false
-      - uses: ./.github/actions/prepare
-        with:
-          operation: ${{ inputs.action }}
-      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
-        with:
-          version: '1.106.6'
-          oauth-client-id: ${{ vars.TS_CLIENT_ID }}
-          audience: ${{ vars.TS_AUDIENCE }}
-          tags: tag:ci
-      - name: Confirm the maintenance target and pause deployment
-        if: inputs.action == 'pause'
-        run: |
-          python3 .github/scripts/pocket_waf.py pause
-          python3 .github/scripts/lifecycle.py pause
-          echo "Resume with Deploy using maintenance_run=$GITHUB_RUN_ID" >> "$GITHUB_STEP_SUMMARY"
-      - uses: ./.github/actions/aws
-        if: inputs.action != 'pause' && inputs.action != 'reconcile-identity'
-      - uses: ./.github/actions/pocket
-        if: inputs.action != 'pause' && inputs.action != 'reconcile-identity'
-        with:
-          mode: ${{ inputs.action }}
-          claim: ${{ inputs.claim_uid }}
-          operator_ip: ${{ secrets.POCKET_OPERATOR_IP }}
-      - name: Verify public access
-        id: verify
-        if: inputs.action != 'pause'
-        run: python3 .github/scripts/pocket_waf.py verify
-      - uses: ./.github/actions/aws
-        if: steps.verify.outputs.approved == 'true'
-      - name: Provision SSO for the approved installation
-        if: steps.verify.outputs.approved == 'true'
-        run: python3 .github/scripts/terraform_apply.py apply identity
-      - name: Warn when identity reconciliation failed after public release
-        if: failure() && steps.verify.outputs.approved == 'true'
-        run: |
-          echo "::warning::Pocket ID remains publicly reachable while 03-identity still requires reconciliation."
-          echo "### Identity reconciliation incomplete" >> "$GITHUB_STEP_SUMMARY"
-          echo "Pocket ID public access was verified as open, but applying \`03-identity\` failed. Check the failure privately and reconcile SSO before treating the installation as complete." >> "$GITHUB_STEP_SUMMARY"
+    uses: ./.github/workflows/reusable-enrollment.yml
+    with:
+      profile: production
+      environment: production
+      target_ref: refs/heads/main
+      ci_tag: tag:ci
+      action: ${{ inputs.action }}
+      claim_uid: ${{ inputs.claim_uid }}
+      maintenance_run: ${{ inputs.maintenance_run || '' }}
+    secrets: inherit

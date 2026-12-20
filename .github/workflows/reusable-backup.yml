@@ -1,0 +1,104 @@
+name: Reusable Backup Pocket ID
+on:
+  workflow_call:
+    inputs:
+      profile:
+        type: string
+        required: true
+      environment:
+        type: string
+        required: true
+      target_ref:
+        type: string
+        required: true
+      ci_tag:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    if: >-
+      (inputs.profile == 'production' && inputs.environment == 'production') ||
+      (inputs.profile == 'test-ephemeral' && inputs.environment == 'recovery-test')
+    environment: ${{ inputs.environment }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      PROFILE: ${{ inputs.profile }}
+      REHEARSAL_ENV: ${{ inputs.environment }}
+      PYTHONPATH: .github/scripts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.target_ref }}
+          persist-credentials: false
+      - name: Load profile settings and verify isolation
+        env:
+          EXPECTED_CI_TAG: ${{ inputs.ci_tag }}
+        run: python3 .github/scripts/environment_profile.py github-env --profile "$PROFILE" --environment "$REHEARSAL_ENV" --expected-ci-tag "$EXPECTED_CI_TAG" --require-apply-auth
+      - uses: ./.github/actions/aws
+      - name: Check deployment status
+        id: state
+        run: |
+          status=$(python3 -c "import lifecycle; print(lifecycle.read())")
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          if [[ "$status" != "enabled" ]]; then
+            echo "Skipping automated Pocket ID backup while deployment status is $status." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Validate backup inputs
+        if: steps.state.outputs.status == 'enabled'
+        run: |
+          : "${BACKUP_BUCKET:?Set backupBucket in environments/${PROFILE}.json}"
+          : "${POCKET_BACKUP_AGE_RECIPIENT:?Set pocketBackupAgeRecipient in environments/${PROFILE}.json}"
+      - name: Install verified age v1.4.0
+        if: steps.state.outputs.status == 'enabled'
+        run: |
+          curl -fsSL https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz -o "$RUNNER_TEMP/age.tgz"
+          echo "63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd  $RUNNER_TEMP/age.tgz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/age.tgz" -C "$RUNNER_TEMP"
+          sudo install -m 0755 "$RUNNER_TEMP/age/age" /usr/local/bin/age
+          rm -rf "$RUNNER_TEMP/age" "$RUNNER_TEMP/age.tgz"
+          age --version
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
+        if: steps.state.outputs.status == 'enabled'
+        with:
+          version: '1.106.6'
+          oauth-client-id: ${{ vars.TS_CLIENT_ID }}
+          audience: ${{ vars.TS_AUDIENCE }}
+          tags: ${{ inputs.ci_tag }}
+      - name: Capture, verify, encrypt, and upload Pocket ID backup
+        if: steps.state.outputs.status == 'enabled'
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/pocket-id-backup-work"
+          mkdir -p "$work"
+          trap 'rm -rf "$work"' EXIT
+
+          aws s3 cp "s3://$TF_STATE_BUCKET/cluster/terraform.tfstate" - --only-show-errors | \
+            python3 -c 'import json,sys; s=json.load(sys.stdin); assert s["version"]==4; sys.stdout.write(s["outputs"]["kubeconfig"]["value"])' > "$work/kubeconfig"
+          aws s3 cp "s3://$TF_STATE_BUCKET/bootstrap/terraform.tfstate" "$work/bootstrap.tfstate" --only-show-errors
+          aws s3 cp "s3://$TF_STATE_BUCKET/identity/terraform.tfstate" "$work/identity.tfstate" --only-show-errors
+
+          ts=$(date -u +%Y%m%dT%H%M%SZ)
+          archive="pocket-id-backup-${ts}.tar.gz.age"
+          python3 scripts/backup-pocket-id.py \
+            --kubeconfig "$work/kubeconfig" \
+            --output "$work/$archive" \
+            --recipient "$POCKET_BACKUP_AGE_RECIPIENT" \
+            --no-maintenance-pause \
+            --bootstrap-state "$work/bootstrap.tfstate" \
+            --identity-state "$work/identity.tfstate"
+
+          aws s3 cp "$work/$archive" "s3://$BACKUP_BUCKET/pocket-id/$archive" --sse AES256 --only-show-errors
+          echo "Uploaded encrypted backup \`pocket-id/$archive\` to \`$BACKUP_BUCKET\`." >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove temporary backup workspace
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/pocket-id-backup-work"
