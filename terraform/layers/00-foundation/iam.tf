@@ -83,6 +83,11 @@ resource "aws_iam_policy" "ci_ssm_identity_rw" {
         ]
         Resource = "${local.ssm_arn_base}/identity/*"
       },
+      {
+        Effect   = "Allow"
+        Action   = "ssm:DescribeParameters"
+        Resource = "*"
+      },
     ]
   })
 }
