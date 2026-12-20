@@ -31,7 +31,7 @@ spec:
           containerPort: 1411
         env:
         - name: APP_URL
-          value: https://{{ include "pocket-id.host" . }}
+          value: https://{{ .Values.pocketHost | default (include "pocket-id.host" .) }}
         - name: ENCRYPTION_KEY_FILE
           value: /run/secrets/pocket-id/encryption-key
         - name: STATIC_API_KEY_FILE

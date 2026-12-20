@@ -32,6 +32,6 @@ spec:
               ip: {{ required "Missing ingress IP" .Values.publicIPv4 | quote }}
               service:
                 enabled: false
-  - repoURL: https://github.com/KurzaCationer/infrastructure.git
-    targetRevision: main
+  - repoURL: {{ include "root.repoUrl" . | quote }}
+    targetRevision: {{ include "root.targetRevision" . | quote }}
     ref: values

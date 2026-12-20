@@ -1,0 +1,120 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rehearsal-probe-html
+  namespace: rehearsal-probe
+data:
+  index.html: "recovery-test-probe-ok\n"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rehearsal-probe
+  namespace: rehearsal-probe
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: rehearsal-probe
+  template:
+    metadata:
+      labels:
+        app: rehearsal-probe
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: httpd
+          image: busybox:1.37.0
+          command: ["httpd", "-f", "-p", "8080", "-h", "/www"]
+          ports:
+            - name: http
+              containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+          volumeMounts:
+            - name: www
+              mountPath: /www
+              readOnly: true
+      volumes:
+        - name: www
+          configMap:
+            name: rehearsal-probe-html
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rehearsal-probe
+  namespace: rehearsal-probe
+spec:
+  selector:
+    app: rehearsal-probe
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: rehearsal-probe
+  namespace: rehearsal-probe
+  labels:
+    {{ required "dnsLabel is required" .Values.dnsLabel }}: 'true'
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: public
+      namespace: public-ingress
+      sectionName: {{ required "sectionName is required" .Values.sectionName }}
+  hostnames:
+    - {{ required "probeHost is required" .Values.probeHost }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - group: ""
+          kind: Service
+          name: rehearsal-probe
+          port: 8080
+          weight: 1
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: rehearsal-probe-ingress
+  namespace: rehearsal-probe
+spec:
+  podSelector:
+    matchLabels:
+      app: rehearsal-probe
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik
+      ports:
+        - protocol: TCP
+          port: 8080
+  egress: []

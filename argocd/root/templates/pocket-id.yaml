@@ -23,10 +23,13 @@ spec:
     - ServerSideApply=true
     - SkipDryRunOnMissingResource=true
   source:
-    repoURL: https://github.com/KurzaCationer/infrastructure.git
-    targetRevision: main
+    repoURL: {{ include "root.repoUrl" . | quote }}
+    targetRevision: {{ include "root.targetRevision" . | quote }}
     path: argocd/charts/pocket-id
     helm:
       valuesObject:
         encryptionKeyParameterName: {{ required "Missing encryption key parameter" .Values.encryptionKeyParameterName | quote }}
         apiKeyParameterName: {{ required "Missing API key parameter" .Values.apiKeyParameterName | quote }}
+        pocketHost: {{ include "root.pocketHost" . | quote }}
+        sectionName: {{ include "root.pocketSectionName" . | quote }}
+        dnsLabel: {{ include "root.pocketDnsLabel" . | quote }}

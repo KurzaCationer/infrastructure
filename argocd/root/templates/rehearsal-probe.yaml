@@ -1,0 +1,36 @@
+{{- if .Values.probeHost }}
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: rehearsal-probe
+  namespace: argocd
+  finalizers:
+  - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: rehearsal-probe
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 10
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 3m
+    syncOptions:
+    - ServerSideApply=true
+    - SkipDryRunOnMissingResource=true
+  source:
+    repoURL: {{ .Values.repoUrl | quote }}
+    targetRevision: {{ .Values.targetRevision | quote }}
+    path: argocd/charts/rehearsal-probe
+    helm:
+      valuesObject:
+        probeHost: {{ .Values.probeHost | quote }}
+        sectionName: {{ .Values.probeSectionName | quote }}
+        dnsLabel: {{ .Values.probeDnsLabel | quote }}
+{{- end }}

@@ -1,3 +1,4 @@
+{{- if eq (include "root.includeShowcase" .) "true" }}
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -20,3 +21,4 @@ spec:
     repoURL: https://github.com/tenchi-of-darkness/showcase-portfolio.git
     targetRevision: deploy/production
     path: kubernetes
+{{- end }}

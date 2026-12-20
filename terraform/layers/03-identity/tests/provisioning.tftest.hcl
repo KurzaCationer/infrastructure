@@ -143,3 +143,42 @@ run "reject_null_aws_region" {
   variables { aws_region = null }
   expect_failures = [var.aws_region]
 }
+
+run "test_ephemeral_requires_ci_flag" {
+  command = plan
+  variables {
+    profile = "test-ephemeral"
+  }
+  expect_failures = [var.allow_test_ephemeral_apply]
+}
+
+run "test_ephemeral_profile" {
+  command = apply
+  variables {
+    profile                    = "test-ephemeral"
+    allow_test_ephemeral_apply = true
+  }
+
+  override_data {
+    target = data.terraform_remote_state.bootstrap
+    values = {
+      outputs = {
+        argocd_url = "https://argocd-rebuild.test.ts.net"
+        pocket_id = {
+          url                           = "https://auth.kurza.click"
+          api_key_parameter_name        = "/kurza-recovery-test/identity/pocket-id-provisioning-api-key"
+          encryption_key_parameter_name = "/kurza-recovery-test/identity/pocket-id-encryption-key"
+        }
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      aws_ssm_parameter.argocd_client.name == "/kurza-recovery-test/identity/argocd-pocket-id-client-secret" &&
+      pocketid_client.argocd.callback_urls == tolist(["https://argocd-rebuild.test.ts.net/auth/callback"]) &&
+      output.argocd_issuer_url == "https://auth.kurza.click"
+    )
+    error_message = "test-ephemeral identity must use the recovery-test SSM prefix, callback URL, and issuer URL."
+  }
+}

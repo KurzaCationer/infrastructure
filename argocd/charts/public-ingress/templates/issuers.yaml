@@ -31,7 +31,7 @@ metadata:
   name: letsencrypt-{{ $name }}
 spec:
   acme:
-    email: mail@kurza.nl
+    email: {{ $.Values.acmeEmail | default "mail@kurza.nl" | quote }}
     server: https://acme-v02.api.letsencrypt.org/directory
     privateKeySecretRef:
       name: letsencrypt-{{ $name }}-account

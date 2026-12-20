@@ -13,3 +13,13 @@ output "control_plane_hostname" {
   description = "Private MagicDNS hostname for SSH to the control-plane node."
   value       = one(values(module.cluster.tailscale_control_plane_magicdns_hosts))
 }
+
+output "cluster_name" {
+  description = "Effective cluster name from the profile or override."
+  value       = local.effective_cluster_name
+}
+
+output "location" {
+  description = "Hetzner location where the single-node cluster is provisioned."
+  value       = var.location
+}

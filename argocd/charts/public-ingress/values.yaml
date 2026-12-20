@@ -1,21 +1,3 @@
-# The names here also select the external-dns namespace.
-accounts:
-  external-dns:
-    parameterName: /kurza-infrastructure/networking/cloudflare-external-dns-token
-    tokenKey: api-token
-    namespaceLabel: infrastructure.kurza.nl/public-ingress
-    zones:
-      - name: kurza.nl
-        apex: kurza-nl-root-https
-        wildcard: kurza-nl-https
-      - name: dylannas.nl
-        apex: dylannas-nl-root-https
-        wildcard: dylannas-nl-https
-  external-dns-melanie:
-    parameterName: /kurza-infrastructure/networking/cloudflare-external-dns-melanie-token
-    tokenKey: api-token-melanie
-    namespaceLabel: infrastructure.melanievandegraaf.nl/public-ingress
-    zones:
-      - name: melanievandegraaf.nl
-        apex: melanievandegraaf-nl-https
-        wildcard: melanievandegraaf-nl-wildcard-https
+# Accounts are supplied by argocd-root valuesObject from the active environment profile
+# (keeping this map empty prevents Helm deep-merge from leaking secondary zones into single-zone profiles).
+accounts: {}

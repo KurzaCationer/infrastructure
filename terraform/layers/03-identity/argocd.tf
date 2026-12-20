@@ -1,11 +1,16 @@
+locals {
+  profile_data               = jsondecode(file("${path.module}/../../../environments/${var.profile}.json"))
+  effective_parameter_prefix = coalesce(var.parameter_prefix, local.profile_data.parameterPrefix)
+}
+
 resource "pocketid_group" "argocd_admins" {
-  name          = "argocd-admins"
-  friendly_name = "Argo CD administrators"
+  name          = local.profile_data.pocketId.adminGroupName
+  friendly_name = local.profile_data.pocketId.adminGroupFriendlyName
 }
 
 resource "pocketid_client" "argocd" {
-  name                = "Argo CD"
-  client_id           = "argocd"
+  name                = local.profile_data.pocketId.oidcClientName
+  client_id           = local.profile_data.pocketId.oidcClientId
   callback_urls       = ["${local.argocd_url}/auth/callback"]
   launch_url          = local.argocd_url
   is_public           = false
@@ -23,7 +28,7 @@ resource "pocketid_client" "argocd" {
 }
 
 resource "aws_ssm_parameter" "argocd_client" {
-  name      = "${var.parameter_prefix}/identity/argocd-pocket-id-client-secret"
+  name      = "${local.effective_parameter_prefix}/identity/argocd-pocket-id-client-secret"
   type      = "SecureString"
   tier      = "Standard"
   value     = pocketid_client.argocd.client_secret

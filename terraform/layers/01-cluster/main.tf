@@ -1,4 +1,8 @@
 locals {
+  profile_data               = jsondecode(file("${path.module}/../../../environments/${var.profile}.json"))
+  effective_parameter_prefix = coalesce(var.parameter_prefix, local.profile_data.parameterPrefix)
+  effective_cluster_name     = coalesce(var.cluster_name, local.profile_data.clusterName)
+
   gateway_api_version    = "v1.6.3"
   tailscale_node_version = "1.106.6"
   enabled_architectures  = startswith(var.server_type, "cax") ? ["arm"] : ["x86"]
@@ -19,7 +23,7 @@ module "cluster" {
     hcloud = hcloud
   }
 
-  cluster_name    = var.cluster_name
+  cluster_name    = local.effective_cluster_name
   hcloud_token    = data.aws_ssm_parameter.hcloud_token.value
   ssh_public_key  = trimspace(data.aws_ssm_parameter.ssh_public_key.value)
   ssh_private_key = data.aws_ssm_parameter.ssh_private_key.value
@@ -38,7 +42,7 @@ module "cluster" {
     magicdns_domain = var.tailscale_magicdns_domain
     auth = {
       mode                         = "auth_key"
-      advertise_tags_control_plane = ["tag:kurza-cluster"]
+      advertise_tags_control_plane = [local.profile_data.tailscale.nodeTag]
     }
     routing = {
       advertise_node_private_routes = false

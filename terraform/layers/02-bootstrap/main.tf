@@ -63,8 +63,8 @@ resource "helm_release" "argocd_root" {
           namespace = helm_release.argocd.namespace
         }
         source = {
-          repoURL        = "https://github.com/KurzaCationer/infrastructure.git"
-          targetRevision = "main"
+          repoURL        = local.profile_data.repoUrl
+          targetRevision = local.effective_target_revision
           path           = "argocd/root"
           helm = {
             valuesObject = {
@@ -72,6 +72,22 @@ resource "helm_release" "argocd_root" {
               encryptionKeyParameterName = aws_ssm_parameter.pocket_id_encryption.name
               apiKeyParameterName        = aws_ssm_parameter.pocket_id_api.name
               argocdUrl                  = local.argocd_url
+              repoUrl                    = local.profile_data.repoUrl
+              targetRevision             = local.effective_target_revision
+              awsRegion                  = var.aws_region
+              parameterPrefix            = local.effective_parameter_prefix
+              singleZone                 = local.profile_data.singleZone
+              pocketHost                 = local.pocket_host
+              pocketSectionName          = local.primary_zone.wildcard
+              pocketDnsLabel             = local.primary_dns_label
+              probeHost                  = local.probe_host != null ? local.probe_host : ""
+              probeSectionName           = local.probe_host != null ? local.primary_zone.wildcard : ""
+              probeDnsLabel              = local.probe_host != null ? local.primary_dns_label : ""
+              acmeEmail                  = local.profile_data.acmeEmail
+              accounts                   = local.profile_data.accounts
+              includeApps                = local.profile_data.includeApps
+              tailscale                  = local.profile_data.tailscale
+              allowedNamespaces          = local.allowed_eso_namespaces
             }
           }
         }

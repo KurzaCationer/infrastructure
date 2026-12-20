@@ -4,16 +4,16 @@ metadata:
   name: pocket-id
   namespace: pocket-id
   labels:
-    infrastructure.kurza.nl/public-dns: 'true'
+    {{ .Values.dnsLabel | default "infrastructure.kurza.nl/public-dns" }}: 'true'
 spec:
   parentRefs:
   - group: gateway.networking.k8s.io
     kind: Gateway
     name: public
     namespace: public-ingress
-    sectionName: kurza-nl-https
+    sectionName: {{ .Values.sectionName | default "kurza-nl-https" }}
   hostnames:
-  - {{ include "pocket-id.host" . }}
+  - {{ .Values.pocketHost | default (include "pocket-id.host" .) }}
   rules:
   - matches:
     - path:

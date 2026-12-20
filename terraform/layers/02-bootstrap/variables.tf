@@ -2,6 +2,43 @@ locals {
   magicdns_domain_pattern = "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.ts\\.net$"
 }
 
+variable "profile" {
+  description = "Environment profile name loaded from environments/<profile>.json."
+  type        = string
+  default     = "production"
+
+  validation {
+    condition     = var.profile != null && contains(["production", "test-ephemeral"], var.profile)
+    error_message = "profile must be either production or test-ephemeral."
+  }
+}
+
+variable "allow_test_ephemeral_apply" {
+  description = "Must be true only inside GitHub Actions environment recovery-test when profile is test-ephemeral."
+  type        = bool
+  default     = false
+
+  validation {
+    condition     = var.allow_test_ephemeral_apply != null && (var.profile != "test-ephemeral" || var.allow_test_ephemeral_apply)
+    error_message = "Applying test-ephemeral requires allow_test_ephemeral_apply = true (CI recovery-test environment only)."
+  }
+}
+
+variable "target_revision" {
+  description = "Git revision pinned on Argo CD Applications (defaults to profile targetRevision; required 40-char SHA for test-ephemeral)."
+  type        = string
+  default     = null
+
+  validation {
+    condition = (
+      var.profile == "test-ephemeral"
+      ? (var.target_revision != null && can(regex("^[0-9a-f]{40}$", var.target_revision)))
+      : (var.target_revision == null || trimspace(var.target_revision) != "")
+    )
+    error_message = "test-ephemeral requires target_revision pinned to a 40-character commit SHA."
+  }
+}
+
 variable "state_bucket" {
   description = "Existing S3 bucket containing the cluster and bootstrap states."
   type        = string
@@ -23,12 +60,12 @@ variable "aws_region" {
 }
 
 variable "parameter_prefix" {
-  description = "Root path prefix for SSM Parameter Store entries."
+  description = "Root path prefix for SSM Parameter Store entries (defaults to the selected profile prefix)."
   type        = string
-  default     = "/kurza-infrastructure"
+  default     = null
 
   validation {
-    condition     = var.parameter_prefix != null && can(regex("^/[a-zA-Z0-9_.-]+$", var.parameter_prefix))
+    condition     = var.parameter_prefix == null || can(regex("^/[a-zA-Z0-9_.-]+$", var.parameter_prefix))
     error_message = "parameter_prefix must be a single leading-slash segment without a trailing slash."
   }
 }
