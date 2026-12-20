@@ -4,7 +4,7 @@ locals {
   effective_cluster_name     = coalesce(var.cluster_name, local.profile_data.clusterName)
 
   gateway_api_version    = "v1.6.3"
-  tailscale_node_version = "1.106.6"
+  tailscale_node_version = "1.106.7"
   enabled_architectures  = startswith(var.server_type, "cax") ? ["arm"] : ["x86"]
 
   tailscale_nodes = {
