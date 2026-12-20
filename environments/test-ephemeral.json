@@ -1,0 +1,66 @@
+{
+  "$schema": "./profile.schema.json",
+  "profile": "test-ephemeral",
+  "environment": "recovery-test",
+  "repoUrl": "https://github.com/KurzaCationer/infrastructure.git",
+  "targetRevision": null,
+  "awsRegion": "eu-central-1",
+  "awsAccountId": "154009488279",
+  "awsIamRole": "arn:aws:iam::154009488279:role/kurza-recovery-test-github-actions-role",
+  "tfStateBucket": "kurza-recovery-test-tf-state",
+  "backupBucket": "kurza-recovery-test-backups",
+  "tailscaleMagicDnsDomain": "tail293fbc.ts.net",
+  "pocketBackupAgeRecipient": null,
+  "parameterPrefix": "/kurza-recovery-test",
+  "clusterName": "kurza-recovery-test",
+  "defaultLocation": "nbg1",
+  "allowedLocations": [
+    "nbg1",
+    "fsn1",
+    "hel1"
+  ],
+  "serverType": "cax21",
+  "singleZone": true,
+  "pocketHost": "auth.kurza.click",
+  "probeHost": "test.kurza.click",
+  "acmeEmail": "mail@kurza.nl",
+  "wafRuleRef": "kurza_test_pocket_id_enrollment",
+  "wafRuleDescription": "Pocket ID recovery test enrollment",
+  "namespacePrefix": "infrastructure.kurza.click",
+  "enrollmentAnnotation": "infrastructure.kurza.click/enrolled-uid",
+  "accounts": {
+    "external-dns": {
+      "parameterName": "/kurza-recovery-test/networking/cloudflare-external-dns-token",
+      "tokenKey": "api-token",
+      "namespaceLabel": "infrastructure.kurza.click/public-ingress",
+      "dnsLabel": "infrastructure.kurza.click/public-dns",
+      "txtOwnerId": "kurza-recovery-test",
+      "zones": [
+        {
+          "name": "kurza.click",
+          "apex": "kurza-click-root-https",
+          "wildcard": "kurza-click-https"
+        }
+      ]
+    }
+  },
+  "includeApps": [],
+  "tailscale": {
+    "operatorHostname": "kurza-test-k8s-operator",
+    "operatorTag": "tag:kurza-test-k8s-operator",
+    "nodeTag": "tag:kurza-test-cluster",
+    "proxyTag": "tag:kurza-test-k8s-proxy",
+    "ingressTag": "tag:kurza-test-argocd",
+    "ciTag": "tag:test-ci",
+    "proxyGroup": "argocd-rebuild-ingress",
+    "ingressName": "argocd-rebuild",
+    "serviceHost": "argocd-rebuild",
+    "serviceName": "svc:argocd-rebuild"
+  },
+  "pocketId": {
+    "adminGroupName": "argocd-admins",
+    "adminGroupFriendlyName": "Argo CD administrators",
+    "oidcClientId": "argocd",
+    "oidcClientName": "Argo CD"
+  }
+}

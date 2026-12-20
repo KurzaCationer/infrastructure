@@ -114,7 +114,7 @@ class IdentityReconcileTests(PocketTestCase):
                 self.run_identity(tracked=tracked, **kwargs)
             msg = str(err.exception)
             self.assertNotIn("oidc-secret", msg)
-            self.assertNotIn("wrong-bw", msg)
+            self.assertNotIn("wrong-ssm", msg)
             self.assertNotIn("wrong-k8s", msg)
             self.assertNotIn("other-oidc", msg)
             self.assertNotIn(TOKEN, msg)
