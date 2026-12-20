@@ -21,7 +21,7 @@ If the Hetzner project disappears, the operator must be able to rebuild services
 
 | Goal | Current gap |
 | --- | --- |
-| Lose at most 24 hours of account changes | [Backups](pocket-id.md#recovery-and-upgrades) are manual. A failure between maintenance windows can leave a much older recovery point. [Scheduled backups, verification and alerts](https://github.com/KurzaCationer/infrastructure/issues/17) are a priority. |
+| Lose at most 24 hours of account changes | [Nightly backups](../.github/workflows/backup-pocket-id.yml) encrypt `/app/data` to the offline `age` public key after SQLite and state checks and upload to a separate versioned S3 bucket. A [freshness check](../.github/workflows/check-pocket-id-backup.yml) alerts if the newest archive exceeds 26 hours. Keep running a manual offline decryption check before planned maintenance. |
 | Recover hosted application data | The tools cover Pocket ID today. Add storage and recovery support when an application needs it. |
 | Recover without the old cluster | The [deployment safeguards](architecture.md#when-the-cluster-disappears) can block routine workflows after a sudden loss. Full recovery remains unproven. |
 

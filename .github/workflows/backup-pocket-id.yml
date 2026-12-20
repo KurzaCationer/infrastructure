@@ -1,0 +1,92 @@
+name: Backup Pocket ID
+on:
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.ref == 'refs/heads/main' && 'terraform-deploy' || github.run_id }}
+  queue: max
+
+jobs:
+  backup:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+      BACKUP_BUCKET: ${{ vars.BACKUP_BUCKET }}
+      AWS_IAM_ROLE: ${{ vars.AWS_IAM_ROLE }}
+      TF_VAR_aws_region: ${{ vars.AWS_REGION }}
+      POCKET_BACKUP_AGE_RECIPIENT: ${{ vars.POCKET_BACKUP_AGE_RECIPIENT }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - uses: ./.github/actions/aws
+      - name: Check deployment status
+        id: state
+        run: |
+          status=$(PYTHONPATH=.github/scripts python3 -c "import lifecycle; print(lifecycle.read())")
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          if [[ "$status" != "enabled" ]]; then
+            echo "Skipping automated Pocket ID backup while deployment status is $status." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Validate backup inputs
+        if: steps.state.outputs.status == 'enabled'
+        run: |
+          : "${BACKUP_BUCKET:?Set BACKUP_BUCKET repository variable}"
+          : "${POCKET_BACKUP_AGE_RECIPIENT:?Set POCKET_BACKUP_AGE_RECIPIENT repository variable}"
+      - name: Install verified age v1.4.0
+        if: steps.state.outputs.status == 'enabled'
+        run: |
+          curl -fsSL https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz -o "$RUNNER_TEMP/age.tgz"
+          echo "63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd  $RUNNER_TEMP/age.tgz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/age.tgz" -C "$RUNNER_TEMP"
+          sudo install -m 0755 "$RUNNER_TEMP/age/age" /usr/local/bin/age
+          rm -rf "$RUNNER_TEMP/age" "$RUNNER_TEMP/age.tgz"
+          age --version
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
+        if: steps.state.outputs.status == 'enabled'
+        with:
+          version: '1.106.6'
+          oauth-client-id: ${{ vars.TS_CLIENT_ID }}
+          audience: ${{ vars.TS_AUDIENCE }}
+          tags: tag:ci
+      - name: Capture, verify, encrypt, and upload Pocket ID backup
+        if: steps.state.outputs.status == 'enabled'
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/pocket-id-backup-work"
+          mkdir -p "$work"
+          trap 'rm -rf "$work"' EXIT
+
+          aws s3 cp "s3://$TF_STATE_BUCKET/cluster/terraform.tfstate" - --only-show-errors | \
+            python3 -c 'import json,sys; s=json.load(sys.stdin); assert s["version"]==4; sys.stdout.write(s["outputs"]["kubeconfig"]["value"])' > "$work/kubeconfig"
+          aws s3 cp "s3://$TF_STATE_BUCKET/bootstrap/terraform.tfstate" "$work/bootstrap.tfstate" --only-show-errors
+          aws s3 cp "s3://$TF_STATE_BUCKET/identity/terraform.tfstate" "$work/identity.tfstate" --only-show-errors
+
+          ts=$(date -u +%Y%m%dT%H%M%SZ)
+          archive="pocket-id-backup-${ts}.tar.gz.age"
+          python3 scripts/backup-pocket-id.py \
+            --kubeconfig "$work/kubeconfig" \
+            --output "$work/$archive" \
+            --recipient "$POCKET_BACKUP_AGE_RECIPIENT" \
+            --no-maintenance-pause \
+            --bootstrap-state "$work/bootstrap.tfstate" \
+            --identity-state "$work/identity.tfstate"
+
+          aws s3 cp "$work/$archive" "s3://$BACKUP_BUCKET/pocket-id/$archive" --sse AES256 --only-show-errors
+          echo "Uploaded encrypted backup \`pocket-id/$archive\` to \`$BACKUP_BUCKET\`." >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove temporary backup workspace
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/pocket-id-backup-work"

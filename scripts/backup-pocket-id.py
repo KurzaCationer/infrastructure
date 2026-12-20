@@ -14,6 +14,7 @@ import base64
 import datetime as dt
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -27,10 +28,13 @@ from pocket import (
     ARGOCD_NAMESPACE, ARGOCD_OIDC_SECRET_NAME, BITWARDEN_SECRET_NAME,
     DEFAULT_HELPER_IMAGE, DEFAULT_REQUEST_TIMEOUT, DEFAULT_ROLLOUT_TIMEOUT,
     DEPLOYMENT, FORMAT_VERSION, K8S_SECRET_NAME, NAMESPACE, PVC_NAME, SQLITE_HEADER as SQLITE_HEADER,
-    Kubectl, banner, helper_pod_manifest, inspect_sqlite_databases,
+    Kubectl, banner, check_identity_state, helper_pod_manifest, inspect_sqlite_databases,
     quiesce_pocket_id, require_tools, resolve_kubeconfig, safe_extract_tar,
-    set_restrictive_permissions, sha256_bytes, sha256_file,
+    set_restrictive_permissions, sha256_bytes, sha256_file, state_managed_map,
 )
+
+AGE_RECIPIENT = re.compile(r"^age1[0-9a-z]+$")
+AGE_HEADER = b"age-encryption.org/v1\n"
 
 
 def is_inside_git_repo(path: Path) -> bool:
@@ -193,18 +197,34 @@ def create_bundle_archive(bundle_path: Path, data_tar_gz: Path, manifest_path: P
         tar.add(secrets_path, arcname="secrets.json")
 
 
-def encrypt_with_age(bundle_path: Path, encrypted_path: Path) -> None:
-    banner(
-        "STEP 1/2: ENCRYPT BACKUP",
-        "Enter a strong passphrase and confirm it below.",
-        "IMPORTANT: Do NOT leave it blank (age auto-generates a passphrase if blank).",
-    )
-    proc = subprocess.run(
-        ["age", "-p", "-o", str(encrypted_path), str(bundle_path)],
-        check=False,
-    )
+def encrypt_with_age(bundle_path: Path, encrypted_path: Path, recipient: str | None = None) -> None:
+    if recipient:
+        if not AGE_RECIPIENT.fullmatch(recipient):
+            raise BackupError("Invalid age public recipient (expected an age1... key).")
+        print("Encrypting backup with offline age public recipient...", flush=True)
+        proc = subprocess.run(
+            ["age", "-r", recipient, "-o", str(encrypted_path), str(bundle_path)],
+            check=False,
+        )
+    else:
+        banner(
+            "STEP 1/2: ENCRYPT BACKUP",
+            "Enter a strong passphrase and confirm it below.",
+            "IMPORTANT: Do NOT leave it blank (age auto-generates a passphrase if blank).",
+        )
+        proc = subprocess.run(
+            ["age", "-p", "-o", str(encrypted_path), str(bundle_path)],
+            check=False,
+        )
     if proc.returncode != 0 or not encrypted_path.is_file() or encrypted_path.stat().st_size == 0:
         raise BackupError("age encryption failed or was cancelled.")
+
+
+def verify_age_header(encrypted_path: Path) -> None:
+    with encrypted_path.open("rb") as handle:
+        header = handle.read(len(AGE_HEADER))
+    if header != AGE_HEADER:
+        raise BackupError("Encrypted archive is missing the expected age header.")
 
 
 def verify_encrypted_backup(
@@ -287,9 +307,40 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=DEFAULT_HELPER_IMAGE,
         help=f"Temporary pod image used to read /app/data (default: {DEFAULT_HELPER_IMAGE}).",
     )
+    parser.add_argument(
+        "--recipient",
+        help="Encrypt non-interactively with an age public recipient (age1... / age1pq1...).",
+    )
+    parser.add_argument(
+        "--no-maintenance-pause",
+        action="store_true",
+        help="Skip dispatching pause/resume workflows (caller must already hold the terraform-deploy lock).",
+    )
+    parser.add_argument(
+        "--bootstrap-state",
+        type=Path,
+        help="Optional local bootstrap Terraform v4 state JSON for pre-encryption verification.",
+    )
+    parser.add_argument(
+        "--identity-state",
+        type=Path,
+        help="Optional local identity Terraform v4 state JSON for pre-encryption verification.",
+    )
+    parser.add_argument(
+        "--require-users",
+        action="store_true",
+        help="Fail instead of warning if the Pocket ID SQLite database has 0 users.",
+    )
     parser.add_argument("--request-timeout", default=DEFAULT_REQUEST_TIMEOUT)
     parser.add_argument("--rollout-timeout", default=DEFAULT_ROLLOUT_TIMEOUT)
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if bool(args.bootstrap_state) != bool(args.identity_state):
+        parser.error("--bootstrap-state and --identity-state must be supplied together")
+    if args.recipient and not AGE_RECIPIENT.fullmatch(args.recipient.strip()):
+        parser.error("--recipient must be a valid age1... public key")
+    if args.recipient:
+        args.recipient = args.recipient.strip()
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -299,7 +350,8 @@ def main(argv: list[str] | None = None) -> int:
     timestamp_slug = now.strftime("%Y%m%dT%H%M%SZ")
     created_at_utc = now.strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    require_tools("kubectl", "age", "gh")
+    tools = ("kubectl", "age") if args.no_maintenance_pause else ("kubectl", "age", "gh")
+    require_tools(*tools)
     output_path = resolve_output_path(args.output, timestamp_slug)
     kubeconfig = resolve_kubeconfig(args.kubeconfig, repo_root)
     k = Kubectl(kubeconfig, request_timeout=args.request_timeout)
@@ -308,6 +360,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Target backup file: {output_path}", flush=True)
 
     uid = k.json("-n", NAMESPACE, "get", "pvc", PVC_NAME)["metadata"]["uid"]
+    if args.no_maintenance_pause:
+        return backup(args, k, output_path, created_at_utc, uid)
     with maintenance(args.repository, uid):
         return backup(args, k, output_path, created_at_utc, uid)
 
@@ -331,6 +385,8 @@ def backup(args, k: Kubectl, output_path: Path, created_at_utc: str, uid: str) -
 
         total_users = sum(db.get("user_count", 0) for db in sqlite_dbs if "user_count" in db)
         if total_users == 0:
+            if args.require_users or args.recipient:
+                raise BackupError("Refusing to create automated backup with 0 users in Pocket ID database.")
             print(
                 "WARNING: Pocket ID database reports 0 users. Confirm this is expected.",
                 file=sys.stderr,
@@ -361,6 +417,17 @@ def backup(args, k: Kubectl, output_path: Path, created_at_utc: str, uid: str) -
         manifest_path = work_dir / "manifest.json"
         manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
+        state_verified = False
+        if args.bootstrap_state and args.identity_state:
+            try:
+                bootstrap = state_managed_map(args.bootstrap_state.read_bytes())
+                identity = state_managed_map(args.identity_state.read_bytes())
+                for label in check_identity_state(manifest, secret_payload, sqlite_dbs, bootstrap, identity):
+                    print("PASS - " + label, flush=True)
+                state_verified = True
+            except (OSError, KeyError, TypeError, json.JSONDecodeError) as exc:
+                raise BackupError(f"Pre-encryption Terraform state verification failed: {exc}") from exc
+
         bundle_path = work_dir / "bundle.tar.gz"
         create_bundle_archive(bundle_path, data_tar_gz, manifest_path, secrets_path)
         set_restrictive_permissions(bundle_path)
@@ -369,7 +436,7 @@ def backup(args, k: Kubectl, output_path: Path, created_at_utc: str, uid: str) -
         set_restrictive_permissions(output_path.parent, is_dir=True)
         tmp_encrypted = output_path.parent / f".{output_path.name}.{secrets.token_hex(4)}.tmp"
         try:
-            encrypt_with_age(bundle_path, tmp_encrypted)
+            encrypt_with_age(bundle_path, tmp_encrypted, recipient=args.recipient)
             set_restrictive_permissions(tmp_encrypted)
             os.replace(tmp_encrypted, output_path)
         except Exception:
@@ -377,7 +444,14 @@ def backup(args, k: Kubectl, output_path: Path, created_at_utc: str, uid: str) -
                 tmp_encrypted.unlink()
             raise
 
-        verify_encrypted_backup(output_path, manifest, work_dir)
+        if args.recipient:
+            verify_age_header(output_path)
+            verification_note = (
+                "Pre-encryption checks + age header verified (offline private key required to decrypt)"
+            )
+        else:
+            verify_encrypted_backup(output_path, manifest, work_dir)
+            verification_note = "Round-trip decryption, checksums and SQLite verified"
         archive_sha256 = sha256_file(output_path)
 
         banner(
@@ -389,10 +463,12 @@ def backup(args, k: Kubectl, output_path: Path, created_at_utc: str, uid: str) -
             f"PVC UID:          {manifest['pvc_uid']}",
             f"Files captured:   {data_file_count}",
             f"SQLite DBs:       {len(sqlite_dbs)} (all PRAGMA integrity_check = ok, users = {total_users})",
+            f"State verified:   {'yes' if state_verified else 'no (run restore-pocket-id.py --verify-only)'}",
+            f"Verification:     {verification_note}",
             f"Encryption key:   sha256:{manifest['fingerprints']['encryption_key_sha256'][:16]}... (included encrypted)",
             f"Argo CD OIDC key: {'included encrypted' if oidc_secret else 'not present in cluster'}",
             "",
-            "Keep this archive and its passphrase outside GitHub.",
+            "Keep this archive and its key/passphrase outside GitHub.",
         )
         return 0
     finally:

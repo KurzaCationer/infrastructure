@@ -7,6 +7,7 @@ Use this checklist before the first [Deploy](../.github/workflows/deploy.yml). T
 - **Hetzner.** Check CAX21 capacity in `nbg1` and independent [console access](access.md#hetzner-console-recovery). Use an existing matching Leap Micro ARM snapshot or request a billable build during installation.
 - **AWS.** Create a private, versioned, encrypted S3 bucket. Configure a one-hour [GitHub OIDC role](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-aws) for the repository’s `main` ref and audience `sts.amazonaws.com`. The [AWS action](../.github/actions/aws/action.yml) requires account `154009488279`.
 - **State access.** Allow bucket listing for `cluster/`, `bootstrap/` and `identity/`. Grant read/write on each `terraform.tfstate` and `cluster/deployment-status`. Allow read, write and delete on the three `terraform.tfstate.tflock` files. Include KMS permissions if applicable. [S3 backend permissions](https://developer.hashicorp.com/terraform/language/backend/s3#permissions-required)
+- **Backup bucket.** Create a separate private, versioned, encrypted S3 bucket with 30-day retention (35-day noncurrent version expiration) for `pocket-id/`. Grant the GitHub OIDC role `s3:ListBucket` (prefix `pocket-id/*`) and `s3:PutObject` on `pocket-id/*` without delete permissions.
 
 ## 2. Configure private access
 
@@ -107,7 +108,8 @@ Create an identity project for generated secrets. Check the [machine account per
 
 | Repository variables | Value |
 | --- | --- |
-| `TF_STATE_BUCKET`, `AWS_REGION`, `AWS_IAM_ROLE` | Bucket name, region and role ARN |
+| `TF_STATE_BUCKET`, `BACKUP_BUCKET`, `AWS_REGION`, `AWS_IAM_ROLE` | State bucket, backup bucket, region and role ARN |
+| `POCKET_BACKUP_AGE_RECIPIENT` | Offline `age` public key (`age1...` / `age1pq1...`) for automated backups |
 | `BWS_ORGANIZATION_ID`, `BWS_IDENTITY_PROJECT_ID` | Organization and identity project UUIDs |
 | `BWS_OPERATOR_ACCESS_TOKEN_REVISION` | Positive integer, initially `1`. Increment on rotation. |
 | `TS_MAGICDNS_DOMAIN` | Tailnet suffix ending in `.ts.net` |
