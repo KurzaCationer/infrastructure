@@ -88,9 +88,10 @@ run "foundation_buckets_and_iam_policies" {
   assert {
     condition = (
       strcontains(aws_iam_policy.ci_ssm_identity_rw.policy, "/identity/*") &&
+      strcontains(aws_iam_policy.ci_ssm_identity_rw.policy, "ssm:DescribeParameters") &&
       !strcontains(aws_iam_policy.ci_ssm_identity_rw.policy, "/networking/") &&
       !strcontains(aws_iam_policy.ci_ssm_identity_rw.policy, "/provisioning/")
     )
-    error_message = "CI identity SSM policy must stay scoped to identity/*."
+    error_message = "CI identity SSM policy must stay scoped to identity/* plus metadata-only DescribeParameters."
   }
 }
