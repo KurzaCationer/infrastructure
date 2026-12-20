@@ -13,6 +13,7 @@ on:
     branches: [main]
     paths:
       - 'terraform/**'
+      - '!terraform/layers/00-foundation/**'
       - '!terraform/**/tests/**'
       - '!terraform/**/*.md'
       - 'environments/production.json'
@@ -20,6 +21,10 @@ on:
       - 'scripts/pocket.py'
       - '.github/actions/**'
       - '.github/scripts/**'
+      - '!.github/scripts/check_backup.py'
+      - '!.github/scripts/cleanup_bootstrap.py'
+      - '!.github/scripts/dr_reset.py'
+      - '!.github/scripts/validation_changes.py'
       - '.github/workflows/deploy.yml'
       - '.github/workflows/reusable-deploy.yml'
 

@@ -1,6 +1,10 @@
 name: Validate
 on:
   pull_request:
+    types: [opened, reopened, synchronize]
+    branches-ignore:
+      - 'graphite-base/**'
+      - '**/graphite-base/**'
   push:
     branches:
       - 'gtmq_*'
@@ -10,55 +14,101 @@ permissions:
   contents: read
 
 concurrency:
-  group: validate-${{ github.ref }}
+  group: validate-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  terraform:
-    name: Validate ${{ matrix.name }}
+  changes:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: foundation
-            dir: 00-foundation
-          - name: cluster
-            dir: 01-cluster
-          - name: bootstrap
-            dir: 02-bootstrap
-          - name: identity
-            dir: 03-identity
+    outputs:
+      foundation: ${{ steps.select.outputs.foundation }}
+      cluster: ${{ steps.select.outputs.cluster }}
+      bootstrap: ${{ steps.select.outputs.bootstrap }}
+      identity: ${{ steps.select.outputs.identity }}
+      manifests: ${{ steps.select.outputs.manifests }}
+      render: ${{ steps.select.outputs.render }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Compare the test merge with this PR's base
+        id: select
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: /usr/bin/python3 .github/scripts/validation_changes.py
+
+  # GitHub evaluates job conditions before expanding a matrix. Keep the five
+  # required names static, even when a job skips. Missing outputs run the suite.
+  foundation:
+    name: Validate foundation
+    needs: changes
+    if: ${{ !cancelled() && !github.event.deleted && needs.changes.outputs.foundation != 'false' }}
+    runs-on: ubuntu-24.04
+    env:
+      LAYER: 00-foundation
+    steps: &terraform_steps
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: ./.github/actions/terraform
       - name: Validate configuration and run mocked plans
-        working-directory: terraform/layers/${{ matrix.dir }}
+        working-directory: terraform/layers/${{ env.LAYER }}
         run: |
           terraform fmt -check -recursive
           terraform init -backend=false -input=false -lockfile=readonly
           terraform validate
           terraform test
       - name: Verify the image bundle and simulate daemon upgrades
-        if: matrix.name == 'cluster'
+        if: env.LAYER == '01-cluster'
         run: |
           bash images/build.sh verify
           bash terraform/layers/01-cluster/tests/update-tailscale.sh
 
+  cluster:
+    name: Validate cluster
+    needs: changes
+    if: ${{ !cancelled() && !github.event.deleted && needs.changes.outputs.cluster != 'false' }}
+    runs-on: ubuntu-24.04
+    env:
+      LAYER: 01-cluster
+    steps: *terraform_steps
+
+  bootstrap:
+    name: Validate bootstrap
+    needs: changes
+    if: ${{ !cancelled() && !github.event.deleted && needs.changes.outputs.bootstrap != 'false' }}
+    runs-on: ubuntu-24.04
+    env:
+      LAYER: 02-bootstrap
+    steps: *terraform_steps
+
+  identity:
+    name: Validate identity
+    needs: changes
+    if: ${{ !cancelled() && !github.event.deleted && needs.changes.outputs.identity != 'false' }}
+    runs-on: ubuntu-24.04
+    env:
+      LAYER: 03-identity
+    steps: *terraform_steps
+
   manifests:
+    needs: changes
+    if: ${{ !cancelled() && !github.event.deleted && needs.changes.outputs.manifests != 'false' }}
     env:
       PYTHONPATH: .github/scripts
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/terraform
+      - *checkout
       - name: Test workflows and recovery
         run: /usr/bin/python3 -m unittest discover -s tests
+      - uses: ./.github/actions/terraform
+        if: needs.changes.outputs.render != 'false'
       - name: Render the bootstrap and GitOps charts with test inputs
+        if: needs.changes.outputs.render != 'false'
         run: |
           terraform -chdir=terraform/layers/02-bootstrap init -backend=false -input=false -lockfile=readonly
           /usr/bin/python3 tests/check_manifests.py
