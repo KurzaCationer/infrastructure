@@ -113,6 +113,49 @@ def set_restrictive_permissions(path: Path, is_dir: bool = False) -> None:
         os.chmod(path, 0o700 if is_dir else 0o600)
 
 
+def state_managed_map(raw: bytes | str) -> dict[tuple[str, str], dict[str, Any]]:
+    data = json.loads(raw)
+    if data.get("version") != 4 or not isinstance(data.get("resources"), list):
+        raise MaintenanceError("Unsupported Terraform state format.")
+    return {
+        (r["type"], r["name"]): r["instances"][0]["attributes"]
+        for r in data["resources"]
+        if r["mode"] == "managed" and not r.get("module") and len(r["instances"]) == 1
+    }
+
+
+def check_identity_state(
+    manifest: dict[str, Any],
+    payload: dict[str, Any],
+    dbs: list[dict[str, Any]],
+    bootstrap: dict[tuple[str, str], dict[str, Any]],
+    identity: dict[tuple[str, str], dict[str, Any]],
+) -> list[str]:
+    checks = []
+    key = bootstrap["bitwarden-secrets_secret", "pocket_id_encryption"]
+    if not (key["value"] and key["value"] == payload["encryption_key"]):
+        raise MaintenanceError("FAIL - Encryption key matches bootstrap state")
+    checks.append("Encryption key matches bootstrap state")
+    if not (key["id"] and key["id"] == manifest["bitwarden_refs"]["encryption_key_secret_id"]):
+        raise MaintenanceError("FAIL - Bitwarden key reference matches")
+    checks.append("Bitwarden key reference matches")
+    group = identity["pocketid_group", "argocd_admins"]
+    if not (group["id"] and any(d.get("argocd_admins_group_id") == group["id"] for d in dbs)):
+        raise MaintenanceError("FAIL - Restored admin group matches identity state")
+    checks.append("Restored admin group matches identity state")
+    client = identity["pocketid_client", "argocd"]
+    oidc = payload.get("argocd_oidc_client_secret")
+    if not (
+        oidc and client["client_id"] == "argocd"
+        and oidc == client["client_secret"]
+        == identity["bitwarden-secrets_secret", "argocd_client"]["value"]
+        == identity["kubernetes_secret_v1", "argocd_oidc"]["data"]["client-secret"]
+    ):
+        raise MaintenanceError("FAIL - OIDC secret matches client, Bitwarden and Kubernetes records in identity state")
+    checks.append("OIDC secret matches client, Bitwarden and Kubernetes records in identity state")
+    return checks
+
+
 def require_tools(*tools: str) -> None:
     missing = [tool for tool in tools if shutil.which(tool) is None]
     if missing:

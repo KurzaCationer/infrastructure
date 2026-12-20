@@ -38,6 +38,40 @@ class BackupScriptTests(PocketTestCase):
                 backup_mod.verify_encrypted_backup(age_file, expected_manifest, self.tmp / label.replace(" ", "-"))
             self.assertEqual(age.call_count, age_calls)
 
+    def test_recipient_encryption_and_header_check(self):
+        bundle = self.tmp / "bundle.tar.gz"
+        bundle.write_bytes(b"bundle")
+        target = self.tmp / "out.tar.gz.age"
+        recipient = "age1pq1" + "q" * 64
+
+        def fake_encrypt(cmd, **kwargs):
+            target.write_bytes(b"age-encryption.org/v1\npayload")
+            return contextlib.nullcontext() and type("P", (), {"returncode": 0})()
+
+        with patch.object(backup_mod.subprocess, "run", side_effect=fake_encrypt) as run:
+            backup_mod.encrypt_with_age(bundle, target, recipient=recipient)
+        self.assertEqual(run.call_args.args[0], ["age", "-r", recipient, "-o", str(target), str(bundle)])
+        backup_mod.verify_age_header(target)
+
+        bad = self.tmp / "bad.tar.gz.age"
+        bad.write_bytes(b"not-age")
+        with self.assertRaisesRegex(backup_mod.BackupError, "age header"):
+            backup_mod.verify_age_header(bad)
+        with self.assertRaisesRegex(backup_mod.BackupError, "Invalid age public recipient"):
+            backup_mod.encrypt_with_age(bundle, target, recipient="AGE-SECRET-KEY-1BAD")
+
+    def test_parse_args_ci_validation(self):
+        parsed = backup_mod.parse_args([
+            "--recipient", "age1qqqq", "--no-maintenance-pause",
+            "--bootstrap-state", "b.json", "--identity-state", "i.json",
+        ])
+        self.assertTrue(parsed.no_maintenance_pause)
+        self.assertEqual(parsed.recipient, "age1qqqq")
+        with self.assertRaises(SystemExit):
+            backup_mod.parse_args(["--bootstrap-state", "b.json"])
+        with self.assertRaises(SystemExit):
+            backup_mod.parse_args(["--recipient", "invalid"])
+
 
 if __name__ == "__main__":
     unittest.main()

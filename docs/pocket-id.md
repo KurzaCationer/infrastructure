@@ -24,7 +24,9 @@ Use `--restrict-only` to close access and clear approval, including after operat
 
 ### Back up
 
-Install `age`. Allow for a brief sign-in outage. Run from the repository root.
+Nightly at 02:00 UTC, [Backup Pocket ID](../.github/workflows/backup-pocket-id.yml) holds the `terraform-deploy` lock (when status is `enabled`), quiesces Pocket ID, checks SQLite integrity, user count, and `02-bootstrap`/`03-identity` state, encrypts with the offline `age` public recipient (`POCKET_BACKUP_AGE_RECIPIENT`), verifies the `age` header, and uploads to `s3://$BACKUP_BUCKET/pocket-id/`. [Check Pocket ID backup freshness](../.github/workflows/check-pocket-id-backup.yml) runs daily at 08:00 UTC and fails if the newest archive is missing, too small, or older than 26 hours. The private key stays strictly offline.
+
+For an on-demand local passphrase-encrypted backup, install `age`, allow for a brief sign-in outage, and run from the repository root.
 
 ```bash
 python3 scripts/backup-pocket-id.py
@@ -32,7 +34,7 @@ python3 scripts/backup-pocket-id.py
 
 Keep the printed maintenance run ID. The script [pauses deployments](operations.md#pause-and-resume), suspends auto-sync for `infrastructure` and `pocket-id` and stops Pocket ID during capture. It encrypts the data, [matching key](pocket-id-encryption-key.md) and available Argo CD client secret under `~/pocket-id-backups/`. Store the passphrase separately. Keep the archive outside Git and the hosting project.
 
-Confirm Pocket ID and both sync policies recovered. Check that the resume workflow succeeded. Backups are manual.
+Confirm Pocket ID and both sync policies recovered. Check that the resume workflow succeeded.
 
 ### Verify recovery before maintenance
 
@@ -40,6 +42,8 @@ Before teardown, initialize the [bootstrap and identity backends](development.md
 
 ```bash
 python3 scripts/restore-pocket-id.py --verify-only "$archive"
+# For automated backups encrypted to the offline age public recipient:
+python3 scripts/restore-pocket-id.py --verify-only --identity /path/to/pocket-id-backup.agekey "$archive"
 ```
 
 Expect a private `.verified.json` receipt beside the archive. This checks decryption, SQLite, file counts and identity records against state without touching Kubernetes. It cannot prove a live restore.

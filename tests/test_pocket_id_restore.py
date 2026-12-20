@@ -92,6 +92,16 @@ class BackupValidationTests(PocketTestCase):
         ):
             restore_mod.main(["--verify-only", str(repo_bundle)])
 
+    def test_decrypt_with_identity_file(self):
+        valid_age, _ = self.make_bundle("id-valid")
+        key_file = self.tmp / "backup.agekey"
+        key_file.write_text("AGE-SECRET-KEY-1TEST", encoding="utf-8")
+        with patch.object(restore_mod.subprocess, "run", side_effect=fake_age()) as age:
+            restore_mod.decrypt_and_validate_backup(valid_age, self.tmp / "id-ok", identity_file=key_file)
+        self.assertEqual(age.call_args.args[0][:4], ["age", "-d", "-i", str(key_file)])
+        with self.assertRaisesRegex(restore_mod.RestoreError, "identity file not found"):
+            restore_mod.decrypt_and_validate_backup(valid_age, self.tmp / "id-missing", identity_file=self.tmp / "missing")
+
 
 class EncryptionKeyTests(PocketTestCase):
     def test_bws_server_args_mapping(self):

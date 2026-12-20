@@ -15,13 +15,15 @@ def workflow(name):
 
 class WorkflowTests(unittest.TestCase):
     def test_mutations_queue_and_validation_has_no_cloud_identity(self):
-        for name in ("deploy", "destroy", "pocket-id-enrollment"):
+        for name in ("deploy", "destroy", "pocket-id-enrollment", "backup-pocket-id"):
             data = workflow(name)
             self.assertIn("terraform-deploy", data["concurrency"]["group"])
             self.assertEqual(data["concurrency"]["queue"], "max")
             self.assertIn("workflow_dispatch", data["on"])
-            if name != "deploy":
+            if name not in ("deploy", "backup-pocket-id"):
                 self.assertEqual(list(data["on"]), ["workflow_dispatch"])
+        self.assertIn("schedule", workflow("backup-pocket-id")["on"])
+        self.assertIn("schedule", workflow("check-pocket-id-backup")["on"])
         self.assertEqual(workflow("validate")["permissions"], {"contents": "read"})
 
     def test_build_only_follows_preflight_and_has_no_oidc(self):

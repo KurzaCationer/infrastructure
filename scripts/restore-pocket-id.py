@@ -36,9 +36,9 @@ from pocket import (
     BITWARDEN_SECRET_NAME,
     DEFAULT_HELPER_IMAGE, DEFAULT_REQUEST_TIMEOUT, DEFAULT_ROLLOUT_TIMEOUT,
     DEPLOYMENT, FORMAT_VERSION, K8S_SECRET_NAME, NAMESPACE, PVC_NAME,
-    Kubectl, banner, helper_pod_manifest, inspect_sqlite_databases,
+    Kubectl, banner, check_identity_state, helper_pod_manifest, inspect_sqlite_databases,
     quiesce_pocket_id, require_tools, resolve_kubeconfig, safe_extract_tar,
-    set_restrictive_permissions, sha256_bytes, sha256_file,
+    set_restrictive_permissions, sha256_bytes, sha256_file, state_managed_map,
 )
 
 SERVICE = "pocket-id"
@@ -50,27 +50,32 @@ def decrypt_and_validate_backup(
     work_dir: Path,
     allow_empty_db: bool = False,
     max_attempts: int = 3,
+    identity_file: Path | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], Path, list[dict[str, Any]]]:
     if not backup_path.is_file():
         raise RestoreError(f"Backup archive not found: {backup_path}")
+    if identity_file is not None and not identity_file.is_file():
+        raise RestoreError(f"age identity file not found: {identity_file}")
 
     banner(
         "STEP 1: DECRYPT & VERIFY BACKUP ARCHIVE",
         f"Archive: {backup_path}",
-        "Enter the backup passphrase below.",
+        f"Using age identity file: {identity_file}" if identity_file else "Enter the backup passphrase below.",
     )
     work_dir.mkdir(parents=True, exist_ok=True)
     decrypted_bundle = work_dir / "bundle.tar.gz"
-    for attempt in range(1, max_attempts + 1):
+    attempts = 1 if identity_file else max_attempts
+    cmd_base = ["age", "-d", *(["-i", str(identity_file)] if identity_file else [])]
+    for attempt in range(1, attempts + 1):
         if decrypted_bundle.exists():
             decrypted_bundle.unlink()
         proc = subprocess.run(
-            ["age", "-d", "-o", str(decrypted_bundle), str(backup_path)],
+            [*cmd_base, "-o", str(decrypted_bundle), str(backup_path)],
             check=False,
         )
         if proc.returncode == 0 and decrypted_bundle.is_file() and decrypted_bundle.stat().st_size > 0:
             break
-        remaining = max_attempts - attempt
+        remaining = attempts - attempt
         if remaining > 0:
             print(f"Decryption failed. Please try again ({remaining} attempt(s) left).\n", flush=True)
         else:
@@ -609,36 +614,24 @@ def read_state(layer: str) -> dict:
         env={**os.environ, "TF_LOG": "OFF", "CHECKPOINT_DISABLE": "1"},
     )
     check(result.returncode == 0 and result.stdout.strip(), layer + " state readable")
-    return {(r["type"], r["name"]): r["instances"][0]["attributes"]
-            for r in json.loads(result.stdout)["resources"]
-            if r["mode"] == "managed" and not r.get("module") and len(r["instances"]) == 1}
+    return state_managed_map(result.stdout)
 
 
 def compare_identity(manifest: dict, payload: dict, dbs: list[dict]) -> None:
-    key = read_state("bootstrap")["bitwarden-secrets_secret", "pocket_id_encryption"]
-    check(key["value"] and key["value"] == payload["encryption_key"], "Encryption key matches bootstrap state")
-    check(key["id"] and key["id"] == manifest["bitwarden_refs"]["encryption_key_secret_id"],
-          "Bitwarden key reference matches")
+    bootstrap = read_state("bootstrap")
     identity = read_state("identity")
-    group = identity["pocketid_group", "argocd_admins"]
-    check(group["id"] and any(d.get("argocd_admins_group_id") == group["id"] for d in dbs),
-          "Restored admin group matches identity state")
-    client = identity["pocketid_client", "argocd"]
-    oidc = payload.get("argocd_oidc_client_secret")
-    check(oidc and client["client_id"] == "argocd" and
-          oidc == client["client_secret"] == identity["bitwarden-secrets_secret", "argocd_client"]["value"]
-          == identity["kubernetes_secret_v1", "argocd_oidc"]["data"]["client-secret"],
-          "OIDC secret matches client, Bitwarden and Kubernetes records in identity state")
+    for label in check_identity_state(manifest, payload, dbs, bootstrap, identity):
+        print("PASS - " + label, flush=True)
 
 
-def verify_only(archive: Path) -> None:
+def verify_only(archive: Path, identity_file: Path | None = None) -> None:
     require_tools("age", "terraform")
     if not archive.is_file() or any((parent / ".git").exists() for parent in archive.parents):
         raise RestoreError("Choose an existing encrypted archive outside Git.")
     digest = sha256_file(archive)
     with tempfile.TemporaryDirectory(prefix="pocket-id-drill-") as tmp:
         folder = Path(tmp)
-        manifest, payload, _, dbs = decrypt_and_validate_backup(archive, folder)
+        manifest, payload, _, dbs = decrypt_and_validate_backup(archive, folder, identity_file=identity_file)
         try:
             compare_identity(manifest, payload, dbs)
         except (KeyError, TypeError, json.JSONDecodeError, subprocess.TimeoutExpired) as exc:
@@ -740,9 +733,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=DEFAULT_HELPER_IMAGE,
         help=f"Temporary pod image used to write /app/data (default: {DEFAULT_HELPER_IMAGE}).",
     )
+    parser.add_argument(
+        "--identity",
+        type=Path,
+        help="Offline age private key file for decrypting recipient-encrypted backups.",
+    )
     parser.add_argument("--request-timeout", default=DEFAULT_REQUEST_TIMEOUT)
     parser.add_argument("--rollout-timeout", default=DEFAULT_ROLLOUT_TIMEOUT)
     args = parser.parse_args(argv)
+    if args.identity and not args.backup_file:
+        parser.error("--identity requires a backup archive")
     if args.maintenance_run and (not args.resume_identity or not args.maintenance_run.isdecimal()):
         parser.error("--maintenance-run requires --resume-identity and a numeric pause run ID")
     if args.verify_only and (not args.backup_file or args.allow_empty_db or args.yes or args.skip_identity_reconcile):
@@ -756,8 +756,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    identity_file = args.identity.expanduser().resolve() if args.identity else None
     if args.verify_only:
-        verify_only(Path(args.backup_file).expanduser().resolve())
+        verify_only(Path(args.backup_file).expanduser().resolve(), identity_file=identity_file)
         return 0
     repo_root = Path(__file__).resolve().parents[1]
     require_tools("kubectl", "gh")
@@ -810,6 +811,7 @@ def main(argv: list[str] | None = None) -> int:
             backup_path,
             work_dir,
             allow_empty_db=args.allow_empty_db,
+            identity_file=identity_file,
         )
 
         cluster_state = get_cluster_state(k)
