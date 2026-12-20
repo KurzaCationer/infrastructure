@@ -1,24 +1,22 @@
-locals {
-  uuid_pattern = "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
-}
-
-variable "bitwarden_secret_ids" {
-  description = "Bitwarden secret UUIDs for the Hetzner token and SSH key pair."
-  type = object({
-    hcloud_token    = string
-    ssh_public_key  = string
-    ssh_private_key = string
-  })
+variable "aws_region" {
+  description = "AWS region hosting the SSM provisioning parameters."
+  type        = string
+  default     = "eu-central-1"
 
   validation {
-    condition = var.bitwarden_secret_ids == null ? false : alltrue([
-      for id in values(var.bitwarden_secret_ids) : id != null && can(regex(local.uuid_pattern, id))
-    ])
-    # Report only field names, even if a credential was pasted instead of its UUID.
-    error_message = var.bitwarden_secret_ids == null ? "Provide Bitwarden secret IDs for the Hetzner token and SSH key pair." : format(
-      "Provide Bitwarden secret UUIDs for %s.",
-      join(", ", [for name, id in var.bitwarden_secret_ids : name if !(id != null && can(regex(local.uuid_pattern, id)))])
-    )
+    condition     = var.aws_region != null && trimspace(var.aws_region) != ""
+    error_message = "Provide a non-empty AWS region."
+  }
+}
+
+variable "parameter_prefix" {
+  description = "Root path prefix for SSM Parameter Store entries."
+  type        = string
+  default     = "/kurza-infrastructure"
+
+  validation {
+    condition     = var.parameter_prefix != null && can(regex("^/[a-zA-Z0-9_.-]+$", var.parameter_prefix))
+    error_message = "parameter_prefix must be a single leading-slash segment without a trailing slash."
   }
 }
 

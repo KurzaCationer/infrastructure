@@ -35,13 +35,8 @@ jobs:
       AWS_IAM_ROLE: ${{ vars.AWS_IAM_ROLE }}
       TF_VAR_state_bucket: ${{ vars.TF_STATE_BUCKET }}
       TF_VAR_aws_region: ${{ vars.AWS_REGION }}
-      BW_ORGANIZATION_ID: ${{ vars.BWS_ORGANIZATION_ID }}
-      BW_API_URL: ${{ vars.BWS_API_URL || 'https://api.bitwarden.com' }}
-      BW_IDENTITY_API_URL: ${{ vars.BWS_IDENTITY_API_URL || 'https://identity.bitwarden.com' }}
       TF_VAR_tailscale_magicdns_domain: ${{ vars.TS_MAGICDNS_DOMAIN }}
-      TF_VAR_bitwarden_secret_ids: ${{ vars.BWS_SECRET_IDS }}
-      TF_VAR_bitwarden_organization_id: ${{ vars.BWS_ORGANIZATION_ID }}
-      TF_VAR_bitwarden_identity_project_id: ${{ vars.BWS_IDENTITY_PROJECT_ID }}
+      TF_VAR_eso_aws_credentials_revision: ${{ vars.ESO_AWS_CREDENTIALS_REVISION || '1' }}
       TF_VAR_bitwarden_operator_access_token_revision: ${{ vars.BWS_OPERATOR_ACCESS_TOKEN_REVISION || '1' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -60,7 +55,8 @@ jobs:
       - uses: ./.github/actions/aws
       - name: Check access to all populated layers before disabling deployments
         env:
-          BW_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
+          TF_VAR_eso_aws_access_key_id: ${{ secrets.ESO_AWS_ACCESS_KEY_ID }}
+          TF_VAR_eso_aws_secret_access_key: ${{ secrets.ESO_AWS_SECRET_ACCESS_KEY }}
           TF_VAR_bitwarden_operator_access_token: ${{ secrets.BWS_OPERATOR_ACCESS_TOKEN }}
         timeout-minutes: 45
         run: |
@@ -72,8 +68,6 @@ jobs:
         run: python3 .github/scripts/lifecycle.py begin-destroy
       - name: Destroy identity
         timeout-minutes: 50
-        env:
-          BW_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
         run: python3 .github/scripts/terraform_apply.py destroy identity
       - uses: ./.github/actions/aws
       - name: Clean up GitOps root and Tailscale ingress resources
@@ -82,14 +76,13 @@ jobs:
       - name: Destroy bootstrap
         timeout-minutes: 50
         env:
-          BW_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
+          TF_VAR_eso_aws_access_key_id: ${{ secrets.ESO_AWS_ACCESS_KEY_ID }}
+          TF_VAR_eso_aws_secret_access_key: ${{ secrets.ESO_AWS_SECRET_ACCESS_KEY }}
           TF_VAR_bitwarden_operator_access_token: ${{ secrets.BWS_OPERATOR_ACCESS_TOKEN }}
         run: python3 .github/scripts/terraform_apply.py destroy bootstrap
       - uses: ./.github/actions/aws
       - name: Destroy cluster
         timeout-minutes: 50
-        env:
-          BW_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
         run: python3 .github/scripts/terraform_apply.py destroy cluster
       - name: Leave automatic deployment disabled
         run: python3 .github/scripts/lifecycle.py finish-destroy

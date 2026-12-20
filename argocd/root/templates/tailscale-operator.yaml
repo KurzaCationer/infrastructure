@@ -35,9 +35,6 @@ spec:
   - repoURL: https://github.com/KurzaCationer/infrastructure.git
     targetRevision: main
     path: argocd/charts/tailscale-operator
-    helm:
-      valuesObject:
-        organizationId: {{ required "Missing organization" .Values.organizationId | quote }}
   - repoURL: https://github.com/KurzaCationer/infrastructure.git
     targetRevision: main
     ref: values

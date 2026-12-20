@@ -1,8 +1,10 @@
-provider "bitwarden-secrets" {}
+provider "aws" {
+  region = var.aws_region
+}
 
 provider "pocketid" {
   base_url  = local.pocket_id.url
-  api_token = data.bitwarden-secrets_secret.pocket_id_api.value
+  api_token = data.aws_ssm_parameter.pocket_id_api.value
 }
 
 provider "kubernetes" {

@@ -1,0 +1,9 @@
+region: eu-central-1
+credentialsSecretName: aws-ssm-auth
+credentialsSecretNamespace: external-secrets
+allowedNamespaces:
+  - tailscale
+  - external-dns
+  - external-dns-melanie
+  - pocket-id
+  - cert-manager

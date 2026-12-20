@@ -20,9 +20,9 @@ module "cluster" {
   }
 
   cluster_name    = var.cluster_name
-  hcloud_token    = data.bitwarden-secrets_secret.hcloud_token.value
-  ssh_public_key  = trimspace(data.bitwarden-secrets_secret.ssh_public_key.value)
-  ssh_private_key = data.bitwarden-secrets_secret.ssh_private_key.value
+  hcloud_token    = data.aws_ssm_parameter.hcloud_token.value
+  ssh_public_key  = trimspace(data.aws_ssm_parameter.ssh_public_key.value)
+  ssh_private_key = data.aws_ssm_parameter.ssh_private_key.value
 
   enabled_architectures = local.enabled_architectures
   network_region        = "eu-central"

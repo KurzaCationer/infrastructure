@@ -2,25 +2,27 @@
 {{- range $name, $account := .Values.accounts }}
 {{- range $ns := list $name "cert-manager" }}
 ---
-apiVersion: k8s.bitwarden.com/v1
-kind: BitwardenSecret
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
 metadata:
   name: cloudflare-{{ $name }}
   namespace: {{ $ns }}
   annotations:
-    # Sync before Certificates and Gateway so a missing BitwardenSecret CRD
+    # Sync before Certificates and Gateway so a missing ExternalSecret CRD
     # triggers Argo CD retry instead of hanging on Certificate health.
     argocd.argoproj.io/sync-wave: "-1"
 spec:
-  organizationId: {{ required "Missing organization" $.Values.organizationId | quote }}
-  secretName: {{ if eq $ns "cert-manager" }}cloudflare-{{ $name }}{{ else }}cloudflare-api-token{{ end }}
-  onlyMappedSecrets: true
-  map:
-    - bwSecretId: {{ $account.tokenId | quote }}
-      secretKeyName: {{ $account.tokenKey }}
-  authToken:
-    secretName: bitwarden-auth
-    secretKey: token
+  refreshInterval: 1h
+  secretStoreRef:
+    name: aws-ssm
+    kind: ClusterSecretStore
+  target:
+    name: {{ if eq $ns "cert-manager" }}cloudflare-{{ $name }}{{ else }}cloudflare-api-token{{ end }}
+    creationPolicy: Owner
+  data:
+    - secretKey: {{ $account.tokenKey }}
+      remoteRef:
+        key: {{ $account.parameterName | quote }}
 {{- end }}
 ---
 apiVersion: cert-manager.io/v1

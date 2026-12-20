@@ -29,5 +29,4 @@ spec:
     path: argocd/charts/public-ingress
     helm:
       valuesObject:
-        organizationId: {{ required "Missing organization" .Values.organizationId | quote }}
         publicIPv4: {{ required "Missing IP" .Values.publicIPv4 | quote }}

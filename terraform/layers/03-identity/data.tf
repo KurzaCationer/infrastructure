@@ -16,6 +16,7 @@ data "terraform_remote_state" "bootstrap" {
   }
 }
 
-data "bitwarden-secrets_secret" "pocket_id_api" {
-  id = local.pocket_id.api_key_secret_id
+data "aws_ssm_parameter" "pocket_id_api" {
+  name            = local.pocket_id.api_key_parameter_name
+  with_decryption = true
 }

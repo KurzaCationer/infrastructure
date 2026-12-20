@@ -28,6 +28,5 @@ spec:
     path: argocd/charts/pocket-id
     helm:
       valuesObject:
-        organizationId: {{ required "Missing organization" .Values.organizationId | quote }}
-        encryptionKeySecretId: {{ required "Missing encryption key" .Values.encryptionKeySecretId | quote }}
-        apiKeySecretId: {{ required "Missing API key" .Values.apiKeySecretId | quote }}
+        encryptionKeyParameterName: {{ required "Missing encryption key parameter" .Values.encryptionKeyParameterName | quote }}
+        apiKeyParameterName: {{ required "Missing API key parameter" .Values.apiKeyParameterName | quote }}

@@ -63,10 +63,13 @@ class SavedPlanTests(unittest.TestCase):
         for address in (
             'module.cluster.module.control_planes["private-value"].hcloud_server.server',
             "kubernetes_namespace_v1.pocket_id",
+            "aws_ssm_parameter.pocket_id_encryption",
+            "aws_ssm_parameter.pocket_id_api",
             "bitwarden-secrets_secret.pocket_id_encryption",
             "bitwarden-secrets_secret.pocket_id_api",
             "pocketid_group.argocd_admins",
             "pocketid_client.argocd",
+            "aws_ssm_parameter.argocd_client",
             "bitwarden-secrets_secret.argocd_client",
         ):
             for actions in (["delete"], ["delete", "create"], ["create", "delete"]):
@@ -74,7 +77,7 @@ class SavedPlanTests(unittest.TestCase):
                     self.blocked(plan(resource("terraform_data.ok", ["update"]), resource(address, actions)))
 
     def test_no_automatic_recreation_or_drift_deletion(self):
-        for name in ("hcloud_server.node", "bitwarden-secrets_secret.pocket_id_encryption",
+        for name in ("hcloud_server.node", "aws_ssm_parameter.pocket_id_encryption",
                      "pocketid_client.argocd"):
             create = plan(resource(name, ["create"]))
             with patch.dict(os.environ, STATUS="enabled"):

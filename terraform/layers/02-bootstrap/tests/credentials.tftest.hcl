@@ -1,19 +1,18 @@
 mock_provider "kubernetes" {}
 mock_provider "helm" {}
-mock_provider "bitwarden-secrets" {
-  mock_resource "bitwarden-secrets_secret" {
+mock_provider "aws" {}
+mock_provider "random" {
+  mock_resource "random_password" {
     defaults = {
-      id    = "00000000-0000-0000-0000-000000000004"
-      value = "mock-generated-encryption-key"
+      result = "mock-generated-encryption-key"
     }
   }
 }
 
 override_resource {
-  target = bitwarden-secrets_secret.pocket_id_api
+  target = random_password.pocket_id_api
   values = {
-    id    = "00000000-0000-0000-0000-000000000005"
-    value = "mock-generated-provisioning-key"
+    result = "mock-generated-provisioning-key"
   }
 }
 
@@ -40,9 +39,9 @@ variables {
   state_bucket                    = "test-state"
   aws_region                      = "eu-central-1"
   tailscale_magicdns_domain       = "test.ts.net"
-  bitwarden_organization_id       = "00000000-0000-0000-0000-000000000001"
+  eso_aws_access_key_id           = "AKIAEXAMPLEKEYID"
+  eso_aws_secret_access_key       = "mock-secret-access-key"
   bitwarden_operator_access_token = "local-test-token"
-  bitwarden_identity_project_id   = "00000000-0000-0000-0000-000000000006"
 }
 
 run "fresh_credentials" {
@@ -50,32 +49,37 @@ run "fresh_credentials" {
 
   assert {
     condition = (
+      kubernetes_secret_v1.aws_ssm_auth.metadata[0].namespace == "external-secrets" &&
+      kubernetes_secret_v1.aws_ssm_auth.data_wo_revision == 1 &&
       alltrue([for secret in kubernetes_secret_v1.bitwarden_auth : secret.data_wo_revision == 1]) &&
-      toset([for secret in kubernetes_secret_v1.bitwarden_auth : secret.metadata[0].namespace]) ==
-      toset(["tailscale", "cert-manager", "external-dns", "external-dns-melanie", "pocket-id"]) &&
       output.argocd_url == "https://argocd.test.ts.net" &&
       output.pocket_id.url == "https://${local.pocket_host}" &&
-      output.pocket_id.project_id == var.bitwarden_identity_project_id &&
+      output.pocket_id.api_key_parameter_name == "/kurza-infrastructure/identity/pocket-id-provisioning-api-key" &&
+      output.pocket_id.encryption_key_parameter_name == "/kurza-infrastructure/identity/pocket-id-encryption-key" &&
       helm_release.argocd.namespace == "argocd" &&
       strcontains(helm_release.argocd.values[0], "g, argocd-admins, role:admin") &&
       yamldecode(helm_release.argocd.values[1]).configs.cm.url == "https://argocd.test.ts.net"
     )
-    error_message = "Fresh bootstrap must initialize BWS auth in all five namespaces and wire Argo CD bootstrap."
+    error_message = "Fresh bootstrap must configure ESO auth in external-secrets and wire Argo CD bootstrap."
   }
 }
 
 run "rotate_credentials" {
   command = apply
   variables {
+    eso_aws_access_key_id                    = "AKIAEXAMPLEKEYID2"
+    eso_aws_secret_access_key                = "mock-rotated-secret-access-key"
+    eso_aws_credentials_revision             = 2
     bitwarden_operator_access_token          = "local-rotated-token"
     bitwarden_operator_access_token_revision = 2
   }
 
   assert {
     condition = (
+      kubernetes_secret_v1.aws_ssm_auth.data_wo_revision == 2 &&
       alltrue([for secret in kubernetes_secret_v1.bitwarden_auth : secret.data_wo_revision == 2])
     )
-    error_message = "One operator-token revision must rotate all five auth Secrets."
+    error_message = "Bumping revisions must rotate ESO credentials and temporary BWS auth Secrets."
   }
 }
 
@@ -91,22 +95,10 @@ run "null_aws_region" {
   expect_failures = [var.aws_region]
 }
 
-run "invalid_organization" {
+run "invalid_parameter_prefix" {
   command = plan
-  variables { bitwarden_organization_id = "invalid" }
-  expect_failures = [var.bitwarden_organization_id]
-}
-
-run "null_organization" {
-  command = plan
-  variables { bitwarden_organization_id = null }
-  expect_failures = [var.bitwarden_organization_id]
-}
-
-run "null_identity_project" {
-  command = plan
-  variables { bitwarden_identity_project_id = null }
-  expect_failures = [var.bitwarden_identity_project_id]
+  variables { parameter_prefix = "/kurza/nested" }
+  expect_failures = [var.parameter_prefix]
 }
 
 run "invalid_domain" {
@@ -121,16 +113,16 @@ run "null_domain" {
   expect_failures = [var.tailscale_magicdns_domain]
 }
 
-run "null_operator_token" {
+run "null_eso_key_id" {
   command = plan
-  variables { bitwarden_operator_access_token = null }
-  expect_failures = [var.bitwarden_operator_access_token]
+  variables { eso_aws_access_key_id = null }
+  expect_failures = [var.eso_aws_access_key_id]
 }
 
-run "invalid_token_revision" {
+run "invalid_eso_revision" {
   command = plan
-  variables { bitwarden_operator_access_token_revision = 1.5 }
-  expect_failures = [var.bitwarden_operator_access_token_revision]
+  variables { eso_aws_credentials_revision = 1.5 }
+  expect_failures = [var.eso_aws_credentials_revision]
 }
 
 run "generated_identity_secrets" {
@@ -138,19 +130,23 @@ run "generated_identity_secrets" {
 
   assert {
     condition = (
-      bitwarden-secrets_secret.pocket_id_encryption.project_id == var.bitwarden_identity_project_id &&
-      bitwarden-secrets_secret.pocket_id_encryption.length == 64 &&
-      bitwarden-secrets_secret.pocket_id_api.length == 64 &&
+      aws_ssm_parameter.pocket_id_encryption.type == "SecureString" &&
+      aws_ssm_parameter.pocket_id_encryption.tier == "Standard" &&
+      aws_ssm_parameter.pocket_id_encryption.overwrite == true &&
+      aws_ssm_parameter.pocket_id_api.type == "SecureString" &&
+      aws_ssm_parameter.pocket_id_api.tier == "Standard" &&
+      aws_ssm_parameter.pocket_id_api.overwrite == true &&
+      random_password.pocket_id_encryption.length == 64 &&
+      random_password.pocket_id_api.length == 64 &&
       !strcontains(helm_release.argocd_root.values[0], "mock-generated-encryption-key") &&
       !strcontains(helm_release.argocd_root.values[0], "mock-generated-provisioning-key") &&
       yamldecode(helm_release.argocd_root.values[0]).applications.infrastructure.source.helm.valuesObject == {
-        organizationId        = var.bitwarden_organization_id
-        publicIPv4            = "192.0.2.10"
-        encryptionKeySecretId = bitwarden-secrets_secret.pocket_id_encryption.id
-        apiKeySecretId        = bitwarden-secrets_secret.pocket_id_api.id
-        argocdUrl             = "https://argocd.test.ts.net"
+        publicIPv4                 = "192.0.2.10"
+        encryptionKeyParameterName = aws_ssm_parameter.pocket_id_encryption.name
+        apiKeyParameterName        = aws_ssm_parameter.pocket_id_api.name
+        argocdUrl                  = "https://argocd.test.ts.net"
       }
     )
-    error_message = "Generate strong keys in Bitwarden and give argocd-apps only the 5 dynamic/tenant values."
+    error_message = "Generate strong keys in SSM Standard tier and pass only the 4 dynamic values to argocd-apps."
   }
 }

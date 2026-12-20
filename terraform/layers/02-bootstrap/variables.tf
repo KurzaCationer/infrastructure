@@ -1,5 +1,4 @@
 locals {
-  uuid_pattern            = "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
   magicdns_domain_pattern = "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.ts\\.net$"
 }
 
@@ -14,22 +13,23 @@ variable "state_bucket" {
 }
 
 variable "aws_region" {
-  description = "AWS region of the existing state bucket."
+  description = "AWS region of the existing state bucket and SSM parameters."
   type        = string
 
   validation {
     condition     = var.aws_region != null && trimspace(var.aws_region) != ""
-    error_message = "Provide a non-empty AWS region for the state bucket."
+    error_message = "Provide a non-empty AWS region."
   }
 }
 
-variable "bitwarden_identity_project_id" {
-  description = "Existing Bitwarden project UUID for generated identity secrets. Terraform needs write access and the cluster operator needs read access."
+variable "parameter_prefix" {
+  description = "Root path prefix for SSM Parameter Store entries."
   type        = string
+  default     = "/kurza-infrastructure"
 
   validation {
-    condition     = var.bitwarden_identity_project_id != null && can(regex(local.uuid_pattern, var.bitwarden_identity_project_id))
-    error_message = "Provide the Bitwarden project UUID for identity secrets."
+    condition     = var.parameter_prefix != null && can(regex("^/[a-zA-Z0-9_.-]+$", var.parameter_prefix))
+    error_message = "parameter_prefix must be a single leading-slash segment without a trailing slash."
   }
 }
 
@@ -43,16 +43,42 @@ variable "tailscale_magicdns_domain" {
   }
 }
 
-variable "bitwarden_organization_id" {
-  description = "Bitwarden organization UUID used by the in-cluster secrets operator."
+variable "eso_aws_access_key_id" {
+  description = "Access key ID for External Secrets Operator IAM user; never saved in plans or state."
   type        = string
+  sensitive   = true
+  ephemeral   = true
 
   validation {
-    condition     = var.bitwarden_organization_id != null && can(regex(local.uuid_pattern, var.bitwarden_organization_id))
-    error_message = "Provide the Bitwarden organization UUID for the secrets operator."
+    condition     = var.eso_aws_access_key_id != null && trimspace(var.eso_aws_access_key_id) != ""
+    error_message = "Provide the ESO AWS access key ID."
   }
 }
 
+variable "eso_aws_secret_access_key" {
+  description = "Secret access key for External Secrets Operator IAM user; never saved in plans or state."
+  type        = string
+  sensitive   = true
+  ephemeral   = true
+
+  validation {
+    condition     = var.eso_aws_secret_access_key != null && trimspace(var.eso_aws_secret_access_key) != ""
+    error_message = "Provide the ESO AWS secret access key."
+  }
+}
+
+variable "eso_aws_credentials_revision" {
+  description = "Increment when rotating the write-only ESO AWS credentials."
+  type        = number
+  default     = 1
+
+  validation {
+    condition     = var.eso_aws_credentials_revision != null && var.eso_aws_credentials_revision >= 1 && floor(var.eso_aws_credentials_revision) == var.eso_aws_credentials_revision
+    error_message = "The credentials revision must be a positive integer."
+  }
+}
+
+# Kept temporarily during PR 2 dual-run; removed in PR 3.
 variable "bitwarden_operator_access_token" {
   description = "Bitwarden machine token for the in-cluster operator; never saved in plans or state."
   type        = string

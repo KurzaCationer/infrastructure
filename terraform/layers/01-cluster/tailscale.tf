@@ -13,7 +13,7 @@ resource "terraform_data" "tailscale_version" {
     type        = "ssh"
     user        = "root"
     host        = each.value.host
-    private_key = data.bitwarden-secrets_secret.ssh_private_key.value
+    private_key = data.aws_ssm_parameter.ssh_private_key.value
     timeout     = "5m"
   }
 
