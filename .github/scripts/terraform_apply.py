@@ -18,9 +18,8 @@ OPTIONS = ("-input=false", "-no-color", "-lock-timeout=5m")
 
 def current_layer():
     return re.sub(r"^\d+-", "", Path.cwd().name)
-# ["forget"] is allowed temporarily for PR 2 removed{} blocks; remove in PR 3.
 ACTIONS = (["no-op"], ["read"], ["create"], ["update"], ["delete"],
-           ["forget"], ["delete", "create"], ["create", "delete"])
+           ["delete", "create"], ["create", "delete"])
 
 
 def protected(resource):
