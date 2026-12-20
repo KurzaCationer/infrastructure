@@ -18,9 +18,11 @@ runs:
       shell: bash
       env:
         AWS_REGION: ${{ env.TF_VAR_aws_region }}
+        SSM_PARAMETER_PREFIX: ${{ env.SSM_PARAMETER_PREFIX }}
       run: |
         set -euo pipefail
-        token=$(aws ssm get-parameter --region "$AWS_REGION" --name "/kurza-infrastructure/provisioning/cf-waf-token" --with-decryption --query 'Parameter.Value' --output text)
+        prefix="${SSM_PARAMETER_PREFIX:-/kurza-infrastructure}"
+        token=$(aws ssm get-parameter --region "$AWS_REGION" --name "$prefix/provisioning/cf-waf-token" --with-decryption --query 'Parameter.Value' --output text)
         if [[ -z "$token" ]]; then
           echo "Missing Cloudflare WAF token in SSM Parameter Store." >&2
           exit 1

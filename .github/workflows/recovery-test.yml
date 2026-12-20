@@ -1,0 +1,110 @@
+name: Recovery test
+run-name: Recovery test ${{ inputs.action }}
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Ephemeral single-zone recovery rehearsal action (isolated from production)
+        type: choice
+        options:
+          - deploy
+          - backup
+          - reset-dead-cluster
+          - destroy
+          - enroll-pause
+          - enroll-restrict
+          - enroll-release
+        required: true
+      confirmation:
+        description: Required for destroy ('destroy') or reset-dead-cluster ('reset-dead-cluster')
+        type: string
+        default: ''
+      recovery:
+        description: Required for destroy ('verified' or 'retire') or reset-dead-cluster ('verified')
+        type: string
+        default: ''
+      claim_uid:
+        description: Required for enroll-* actions (current pocket-id-data PVC UID)
+        type: string
+        default: ''
+      maintenance_run:
+        description: Optional pause run ID for restore-in-progress operations
+        type: string
+        default: ''
+      location:
+        description: Optional single Hetzner location override (default tries nbg1, fsn1, hel1 on capacity failures)
+        type: choice
+        options:
+          - auto
+          - nbg1
+          - fsn1
+          - hel1
+        default: auto
+
+permissions:
+  contents: read
+  actions: read
+  id-token: write
+
+concurrency:
+  group: terraform-test
+  queue: max
+
+jobs:
+  deploy:
+    if: inputs.action == 'deploy'
+    uses: ./.github/workflows/reusable-deploy.yml
+    with:
+      profile: test-ephemeral
+      environment: recovery-test
+      target_ref: ${{ github.sha }}
+      ci_tag: tag:test-ci
+      rebuild_image: false
+      maintenance_run: ${{ inputs.maintenance_run }}
+      location_candidates: ${{ inputs.location == 'auto' && 'nbg1,fsn1,hel1' || inputs.location }}
+    secrets: inherit
+
+  backup:
+    if: inputs.action == 'backup'
+    uses: ./.github/workflows/reusable-backup.yml
+    with:
+      profile: test-ephemeral
+      environment: recovery-test
+      target_ref: ${{ github.sha }}
+      ci_tag: tag:test-ci
+
+  reset:
+    if: inputs.action == 'reset-dead-cluster' && inputs.confirmation == 'reset-dead-cluster' && inputs.recovery == 'verified'
+    uses: ./.github/workflows/reusable-reset.yml
+    with:
+      profile: test-ephemeral
+      environment: recovery-test
+      target_ref: ${{ github.sha }}
+      ci_tag: tag:test-ci
+      confirmation: ${{ inputs.confirmation }}
+      recovery: ${{ inputs.recovery }}
+
+  destroy:
+    if: inputs.action == 'destroy' && inputs.confirmation == 'destroy' && (inputs.recovery == 'verified' || inputs.recovery == 'retire')
+    uses: ./.github/workflows/reusable-destroy.yml
+    with:
+      profile: test-ephemeral
+      environment: recovery-test
+      target_ref: ${{ github.sha }}
+      ci_tag: tag:test-ci
+      confirmation: ${{ inputs.confirmation }}
+      recovery: ${{ inputs.recovery }}
+    secrets: inherit
+
+  enrollment:
+    if: startsWith(inputs.action, 'enroll-') && inputs.claim_uid != ''
+    uses: ./.github/workflows/reusable-enrollment.yml
+    with:
+      profile: test-ephemeral
+      environment: recovery-test
+      target_ref: ${{ github.sha }}
+      ci_tag: tag:test-ci
+      action: ${{ inputs.action == 'enroll-pause' && 'pause' || (inputs.action == 'enroll-restrict' && 'restrict' || 'release') }}
+      claim_uid: ${{ inputs.claim_uid }}
+      maintenance_run: ${{ inputs.maintenance_run }}
+    secrets: inherit

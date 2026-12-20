@@ -24,12 +24,21 @@ PVC = ["kubectl", "-n", "pocket-id", "--request-timeout=30s"]
 
 
 @cache
-def hostname():
+def _file_hostname():
     path = Path(__file__).resolve().parents[2] / "argocd/charts/pocket-id/pocket-host.txt"
     host = path.read_text(encoding="ascii").strip()
     if not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", host):
         raise ValueError("Invalid Pocket ID host")
     return host
+
+
+def hostname():
+    override = os.environ.get("POCKET_HOST", "").strip()
+    if override:
+        if not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", override):
+            raise ValueError("Invalid Pocket ID host")
+        return override
+    return _file_hostname()
 
 
 def rule(addresses, enabled):
@@ -52,8 +61,8 @@ def rule(addresses, enabled):
     exclusions = " and ".join(f"ip.src ne {ip}" for ip in sorted(ips))
     host = hostname()
     return {
-        "ref": REF,
-        "description": "Pocket ID operator enrollment",
+        "ref": os.environ.get("WAF_RULE_REF", REF),
+        "description": os.environ.get("WAF_RULE_DESCRIPTION", "Pocket ID operator enrollment"),
         "action": "block",
         "expression": f'(lower(http.host) in {{"{host}" "{host}."}} and {exclusions})',
         "enabled": enabled,

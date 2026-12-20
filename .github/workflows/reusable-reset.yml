@@ -1,0 +1,66 @@
+name: Reusable Disaster Recovery State Reset
+on:
+  workflow_call:
+    inputs:
+      profile:
+        type: string
+        required: true
+      environment:
+        type: string
+        required: true
+      target_ref:
+        type: string
+        required: true
+      ci_tag:
+        type: string
+        required: true
+      confirmation:
+        type: string
+        required: true
+      recovery:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  reset:
+    if: >-
+      ((inputs.profile == 'production' && inputs.environment == 'production') ||
+       (inputs.profile == 'test-ephemeral' && inputs.environment == 'recovery-test')) &&
+      inputs.confirmation == 'reset-dead-cluster' &&
+      inputs.recovery == 'verified'
+    environment: ${{ inputs.environment }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      PROFILE: ${{ inputs.profile }}
+      REHEARSAL_ENV: ${{ inputs.environment }}
+      CONFIRMATION: ${{ inputs.confirmation }}
+      RECOVERY: ${{ inputs.recovery }}
+      PYTHONPATH: .github/scripts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.target_ref }}
+          persist-credentials: false
+      - name: Load profile settings and validate reset request
+        env:
+          EXPECTED_CI_TAG: ${{ inputs.ci_tag }}
+        run: |
+          python3 .github/scripts/environment_profile.py github-env --profile "$PROFILE" --environment "$REHEARSAL_ENV" --expected-ci-tag "$EXPECTED_CI_TAG" --require-apply-auth
+          python3 .github/scripts/dr_reset.py check-inputs
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
+        with:
+          version: '1.106.6'
+          oauth-client-id: ${{ vars.TS_CLIENT_ID }}
+          audience: ${{ vars.TS_AUDIENCE }}
+          tags: ${{ inputs.ci_tag }}
+      - uses: ./.github/actions/aws
+      - name: Verify dead cluster, archive states, and reset to disabled
+        run: python3 .github/scripts/dr_reset.py reset

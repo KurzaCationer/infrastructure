@@ -1,0 +1,229 @@
+name: Reusable Deploy
+on:
+  workflow_call:
+    inputs:
+      profile:
+        type: string
+        required: true
+      environment:
+        type: string
+        required: true
+      target_ref:
+        type: string
+        required: true
+      ci_tag:
+        type: string
+        required: true
+      rebuild_image:
+        type: boolean
+        default: false
+      maintenance_run:
+        type: string
+        default: ''
+      location_candidates:
+        type: string
+        default: 'nbg1,fsn1,hel1'
+    secrets:
+      POCKET_OPERATOR_IP:
+        required: true
+      ESO_AWS_ACCESS_KEY_ID:
+        required: true
+      ESO_AWS_SECRET_ACCESS_KEY:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  check_image:
+    if: >-
+      ((inputs.profile == 'production' && inputs.environment == 'production') ||
+       (inputs.profile == 'test-ephemeral' && inputs.environment == 'recovery-test')) &&
+      inputs.profile == 'production' && github.event_name == 'workflow_dispatch' && inputs.rebuild_image
+    environment: ${{ inputs.environment }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      PROFILE: ${{ inputs.profile }}
+      REHEARSAL_ENV: ${{ inputs.environment }}
+      TF_VAR_profile: ${{ inputs.profile }}
+      TF_IN_AUTOMATION: 'true'
+      TF_VAR_eso_aws_credentials_revision: ${{ vars.ESO_AWS_CREDENTIALS_REVISION || '1' }}
+      PYTHONPATH: .github/scripts
+    outputs:
+      revision: ${{ steps.source.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: source
+        with:
+          ref: ${{ inputs.target_ref }}
+          persist-credentials: false
+      - name: Load profile settings
+        run: python3 .github/scripts/environment_profile.py github-env --profile "$PROFILE" --environment "$REHEARSAL_ENV" --expected-ci-tag "${{ inputs.ci_tag }}" --require-apply-auth
+      - uses: ./.github/actions/prepare
+        with:
+          operation: deploy
+
+  image:
+    needs: check_image
+    if: github.run_attempt == 1 && needs.check_image.outputs.revision != ''
+    environment: ${{ inputs.environment }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PYTHONPATH: .github/scripts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.check_image.outputs.revision }}
+          persist-credentials: false
+      - name: Load production profile settings
+        run: python3 .github/scripts/environment_profile.py github-env --profile production --environment production
+      - uses: ./.github/actions/terraform
+      - name: Install Packer
+        uses: hashicorp/setup-packer@ce93c3c08a6c2ff2275bf4b54ff0d9a75f6c9789 # v3.4.0
+        with:
+          version: '1.16.3'
+      - uses: ./.github/actions/aws
+      - name: Retrieve image builder token from SSM
+        id: builder
+        shell: bash
+        run: |
+          set -euo pipefail
+          token=$(aws ssm get-parameter --region "$TF_VAR_aws_region" --name "$SSM_PARAMETER_PREFIX/provisioning/hcloud-token" --with-decryption --query 'Parameter.Value' --output text)
+          if [[ -z "$token" ]]; then
+            echo "Missing Hetzner token in SSM Parameter Store." >&2
+            exit 1
+          fi
+          echo "::add-mask::$token"
+          echo "hcloud_token=$token" >> "$GITHUB_OUTPUT"
+      - name: Build Leap Micro for ARM
+        env:
+          HCLOUD_TOKEN: ${{ steps.builder.outputs.hcloud_token }}
+        run: bash images/build.sh arm
+
+  deploy:
+    needs: [check_image, image]
+    if: >-
+      !cancelled() &&
+      ((inputs.profile == 'production' && inputs.environment == 'production') ||
+       (inputs.profile == 'test-ephemeral' && inputs.environment == 'recovery-test')) &&
+      (!inputs.rebuild_image || (needs.check_image.result == 'success' &&
+       needs.check_image.outputs.revision != '' && needs.image.result == 'success'))
+    environment: ${{ inputs.environment }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 210
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      PROFILE: ${{ inputs.profile }}
+      REHEARSAL_ENV: ${{ inputs.environment }}
+      TF_VAR_profile: ${{ inputs.profile }}
+      TF_VAR_allow_test_ephemeral_apply: ${{ inputs.profile == 'test-ephemeral' && 'true' || 'false' }}
+      TF_IN_AUTOMATION: 'true'
+      TF_VAR_eso_aws_credentials_revision: ${{ vars.ESO_AWS_CREDENTIALS_REVISION || '1' }}
+      MAINTENANCE_RUN: ${{ inputs.maintenance_run }}
+      LOCATION_CANDIDATES: ${{ inputs.location_candidates }}
+      PYTHONPATH: .github/scripts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: source
+        with:
+          ref: ${{ needs.check_image.outputs.revision || inputs.target_ref }}
+          persist-credentials: false
+      - name: Load profile settings and verify CI tag
+        env:
+          EXPECTED_CI_TAG: ${{ inputs.ci_tag }}
+          REVISION: ${{ steps.source.outputs.commit }}
+        run: python3 .github/scripts/environment_profile.py github-env --profile "$PROFILE" --environment "$REHEARSAL_ENV" --expected-ci-tag "$EXPECTED_CI_TAG" --revision "$REVISION" --require-apply-auth
+      # Recheck under the lock even on a failed-jobs rerun.
+      - uses: ./.github/actions/prepare
+        id: prepare
+        with:
+          operation: deploy
+      - name: Record deployment context
+        if: steps.prepare.outputs.allowed == 'true'
+        env:
+          STATUS: ${{ steps.prepare.outputs.status }}
+          REVISION: ${{ steps.source.outputs.commit }}
+        run: |
+          echo "STATUS=$STATUS" >> "$GITHUB_ENV"
+          echo "Deploying \`$REVISION\` (profile \`$PROFILE\`) from \`$STATUS\`" >> "$GITHUB_STEP_SUMMARY"
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
+        if: steps.prepare.outputs.allowed == 'true'
+        with:
+          version: '1.106.6'
+          oauth-client-id: ${{ vars.TS_CLIENT_ID }}
+          audience: ${{ vars.TS_AUDIENCE }}
+          tags: ${{ inputs.ci_tag }}
+      - uses: ./.github/actions/aws
+        if: steps.prepare.outputs.allowed == 'true'
+      - name: Record a manual installation in progress
+        if: steps.prepare.outputs.allowed == 'true' && steps.prepare.outputs.status != 'enabled'
+        run: python3 .github/scripts/lifecycle.py start
+      - name: Issue temporary node enrollment key
+        id: node
+        if: steps.prepare.outputs.allowed == 'true'
+        env:
+          TS_NODE_CLIENT_ID: ${{ vars.TS_NODE_CLIENT_ID }}
+          TS_NODE_AUDIENCE: ${{ vars.TS_NODE_AUDIENCE }}
+        run: python3 .github/scripts/tailscale_enrollment.py create
+      - name: Provision cluster
+        if: steps.prepare.outputs.allowed == 'true'
+        timeout-minutes: 50
+        env:
+          TF_VAR_tailscale_auth_key: ${{ steps.node.outputs.auth_key }}
+        run: |
+          if [[ "$PROFILE" == "test-ephemeral" && "$STATUS" != "enabled" ]]; then
+            python3 .github/scripts/terraform_apply.py apply-fallback cluster
+          else
+            python3 .github/scripts/terraform_apply.py apply cluster
+          fi
+      - name: Revoke temporary key even if provisioning failed
+        if: always() && steps.node.outputs.key_id != ''
+        env:
+          TS_NODE_CLIENT_ID: ${{ vars.TS_NODE_CLIENT_ID }}
+          TS_NODE_AUDIENCE: ${{ vars.TS_NODE_AUDIENCE }}
+          TS_NODE_KEY_ID: ${{ steps.node.outputs.key_id }}
+        run: python3 .github/scripts/tailscale_enrollment.py revoke
+      - uses: ./.github/actions/aws
+        if: steps.prepare.outputs.allowed == 'true'
+      - uses: ./.github/actions/pocket
+        if: steps.prepare.outputs.allowed == 'true'
+        with:
+          mode: bootstrap
+          operator_ip: ${{ secrets.POCKET_OPERATOR_IP }}
+      - uses: ./.github/actions/aws
+        if: steps.prepare.outputs.allowed == 'true'
+      - name: Install platform and start GitOps
+        timeout-minutes: 50
+        if: steps.prepare.outputs.allowed == 'true'
+        env:
+          TF_VAR_eso_aws_access_key_id: ${{ secrets.ESO_AWS_ACCESS_KEY_ID }}
+          TF_VAR_eso_aws_secret_access_key: ${{ secrets.ESO_AWS_SECRET_ACCESS_KEY }}
+        run: python3 .github/scripts/terraform_apply.py apply bootstrap
+      - uses: ./.github/actions/aws
+        if: steps.prepare.outputs.allowed == 'true'
+      - name: Verify Pocket ID readiness and public access
+        timeout-minutes: 45
+        id: verify
+        if: steps.prepare.outputs.allowed == 'true'
+        run: python3 .github/scripts/pocket_waf.py verify
+      - uses: ./.github/actions/aws
+        if: steps.verify.outputs.approved == 'true'
+      - name: Provision SSO for the approved installation
+        timeout-minutes: 35
+        if: steps.verify.outputs.approved == 'true'
+        run: python3 .github/scripts/terraform_apply.py apply identity
+      - name: Enable automatic deployment after manual installation
+        if: steps.prepare.outputs.allowed == 'true' && steps.prepare.outputs.status != 'enabled'
+        run: python3 .github/scripts/lifecycle.py enable

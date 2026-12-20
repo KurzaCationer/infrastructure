@@ -47,7 +47,8 @@ def main(operation):
     if operation == "revoke":
         request(keys + "/" + quote(env["TS_NODE_KEY_ID"], safe=""), token, "DELETE")
     elif operation == "create":
-        node = {"tags": ["tag:kurza-cluster"], "reusable": False, "ephemeral": False, "preauthorized": True}
+        node_tag = env.get("TS_NODE_TAG", "tag:kurza-cluster")
+        node = {"tags": [node_tag], "reusable": False, "ephemeral": False, "preauthorized": True}
         result = request(keys, token, "POST", {"expirySeconds": 3600,
                                               "capabilities": {"devices": {"create": node}}})
         if not result["id"] or not result["id"].isprintable():
