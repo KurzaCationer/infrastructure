@@ -14,7 +14,7 @@ def workflow(name):
 
 
 class WorkflowTests(unittest.TestCase):
-    def test_mutations_queue_and_validation_has_no_cloud_identity(self):
+    def test_mutations_queue_and_backups_run_on_schedule(self):
         for name in ("deploy", "destroy", "pocket-id-enrollment", "backup-pocket-id", "disaster-recovery-reset"):
             data = workflow(name)
             self.assertIn("terraform-deploy", data["concurrency"]["group"])
@@ -26,20 +26,55 @@ class WorkflowTests(unittest.TestCase):
         check_backup = workflow("check-pocket-id-backup")
         self.assertIn("schedule", check_backup["on"])
         self.assertEqual(check_backup["jobs"]["check"]["environment"], "production")
+
+    def test_validate_accepts_stacked_prs_and_graphite_queue_without_cloud_identity(self):
         validate = workflow("validate")
         self.assertEqual(validate["permissions"], {"contents": "read"})
-        self.assertNotIn("merge_group", validate["on"])
+        for job in validate["jobs"].values():
+            self.assertNotIn("environment", job)
+            self.assertNotIn("permissions", job)
+        self.assertEqual(set(validate["on"]), {"pull_request", "push", "workflow_dispatch"})
         self.assertEqual(validate["on"]["push"]["branches"], ["gtmq_*"])
-        self.assertIn("pull_request", validate["on"])
-        self.assertNotIn("branches", validate["on"]["pull_request"] or {})
-        self.assertNotIn("paths", validate["on"]["pull_request"] or {})
+        self.assertEqual(validate["on"]["pull_request"], {
+            "types": ["opened", "reopened", "synchronize"],
+            "branches-ignore": ["graphite-base/**", "**/graphite-base/**"],
+        })
+        self.assertIn("github.ref || github.run_id", validate["concurrency"]["group"])
         self.assertEqual(validate["concurrency"]["cancel-in-progress"], "${{ github.event_name == 'pull_request' }}")
-        self.assertEqual(validate["jobs"]["terraform"]["name"], "Validate ${{ matrix.name }}")
-        self.assertEqual(
-            [item["name"] for item in validate["jobs"]["terraform"]["strategy"]["matrix"]["include"]],
-            ["foundation", "cluster", "bootstrap", "identity"],
-        )
-        self.assertIn("manifests", validate["jobs"])
+
+    def test_validate_preserves_each_required_check_and_defaults_to_full_coverage(self):
+        jobs = workflow("validate")["jobs"]
+        changes = jobs["changes"]
+        self.assertEqual(changes["if"], "github.event_name == 'pull_request'")
+        self.assertEqual(changes["steps"][0]["with"]["fetch-depth"], "2")
+        for key in ("foundation", "cluster", "bootstrap", "identity", "manifests", "render"):
+            self.assertEqual(changes["outputs"][key], "${{ steps.select.outputs." + key + " }}")
+            if key == "render":
+                continue
+            job = jobs[key]
+            self.assertEqual(job.get("name", key), "manifests" if key == "manifests" else f"Validate {key}")
+            self.assertEqual(job["needs"], "changes")
+            self.assertEqual(job["if"], "${{ !cancelled() && !github.event.deleted && needs.changes.outputs."
+                             + key + " != 'false' }}")
+        for index, name in enumerate(("foundation", "cluster", "bootstrap", "identity")):
+            self.assertEqual(jobs[name]["env"]["LAYER"], f"{index:02d}-{name}")
+            self.assertEqual(jobs[name]["steps"], jobs["foundation"]["steps"])
+        steps = jobs["manifests"]["steps"]
+        self.assertIn("unittest discover", steps[1]["run"])
+        self.assertNotIn("if", steps[1])
+        for step in steps[2:]:
+            self.assertEqual(step["if"], "needs.changes.outputs.render != 'false'")
+
+    def test_automatic_deploy_excludes_only_unrelated_infrastructure_inputs(self):
+        paths = workflow("deploy")["on"]["push"]["paths"]
+        for path in ("terraform/layers/00-foundation/**", "terraform/**/tests/**", "terraform/**/*.md"):
+            self.assertGreater(paths.index("!" + path), paths.index("terraform/**"))
+        for script in ("check_backup", "cleanup_bootstrap", "dr_reset", "validation_changes"):
+            self.assertGreater(paths.index(f"!.github/scripts/{script}.py"), paths.index(".github/scripts/**"))
+        for path in ("environments/production.json", "argocd/charts/pocket-id/pocket-host.txt",
+                     "scripts/pocket.py", ".github/actions/**", ".github/workflows/deploy.yml",
+                     ".github/workflows/reusable-deploy.yml"):
+            self.assertIn(path, paths)
 
     def test_production_callers_are_pinned_to_production_and_main(self):
         mapping = {

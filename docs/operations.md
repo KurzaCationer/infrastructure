@@ -19,7 +19,7 @@ Choose the Pocket ID outcome **before teardown**.
 
 1. **Stop if any required backup failed verification.** While the old revision is still on `main`, follow its [Terraform Destroy procedure](https://github.com/KurzaCationer/infrastructure/blob/c8a281d98b1deb2172f6794be3fb53ad707e4ab3/docs/operations.md#destroy). Keep `INFRASTRUCTURE_VARIABLE_TOKEN`, the state bucket, tailnet and Pocket ID API available.
 2. Confirm all three states have no managed instances. Check volumes, retained DNS and WAF rules, tailnet backends and queued workflows. **Do not publish while the old root can still reconcile.**
-3. Merge the reviewed rework into the original repository. Keep the four validation checks required. Retire the legacy variable-writing token. Never rerun an old deployment workflow.
+3. Merge the reviewed rework into the original repository. Keep all five [validation checks](development.md#validation-on-a-graphite-stack) required (`Validate foundation`, `Validate cluster`, `Validate bootstrap`, `Validate identity` and `manifests`). Retire the legacy variable-writing token. Never rerun an old deployment workflow.
 
 ### Install
 

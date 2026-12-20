@@ -19,7 +19,9 @@ flowchart TD
     Identity -->|SSO configuration| Argo
 ```
 
-[Deploy](../.github/workflows/deploy.yml) runs Terraform. Argo CD watches application sources independently. The final arrow describes sign-in configuration. Argo CD can start and accept local administrator access before SSO is ready.
+[Deploy](../.github/workflows/deploy.yml) runs Terraform for the cluster, bootstrap and identity layers. A push to `main` that changes only the [local foundation](adr/0004-isolate-persistent-foundation-layer.md), tests, or scripts used solely for backup checks, teardown, recovery reset or PR validation skips automatic deployment. A push that also changes a deployment input still queues a deployment under the shared production lock.
+
+Argo CD watches application sources independently. The final arrow describes sign-in configuration. Argo CD can start and accept local administrator access before SSO is ready.
 
 | Change | Owner and effect |
 | --- | --- |

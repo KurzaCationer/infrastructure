@@ -19,7 +19,24 @@ python3 tests/check_manifests.py
 
 PowerShell users can run the Python suite with `$env:PYTHONPATH = '.github/scripts'` followed by `python -m unittest discover -s tests`. Keep LF endings for the image bundle.
 
-[Validate](../.github/workflows/validate.yml) checks three Terraform roots and the manifests. The image check verifies the module’s bundle against an independent digest without running Packer. Passing checks do not prove live access, upgrades or [disaster recovery](platform.md#how-to-measure-recovery).
+The full [Validate](../.github/workflows/validate.yml) suite checks four Terraform roots and the manifests. The image check verifies the module’s bundle against an independent digest without running Packer. Passing checks do not prove live access, upgrades or [disaster recovery](platform.md#how-to-measure-recovery).
+
+## Validation on a Graphite stack
+
+Each PR, including a draft, runs on open, reopen and head updates. A restack can update several PRs. A newer run cancels only the older run for that PR. Changing a title or marking a draft ready doesn't trigger another run. [Graphite's temporary base branches](https://graphite.com/docs/setup-recommended-ci-settings) are excluded.
+
+The [change selector](../.github/scripts/validation_changes.py) compares GitHub's test merge with its first parent, the PR's immediate base. For a documentation change stacked on a cluster change, the upper PR only runs the comparison. GitHub still reports all five required checks. Keep the conditions on individual jobs because [filtering out the entire workflow can leave required checks pending](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks#handling-skipped-but-required-checks).
+
+| Change | Work selected |
+| --- | --- |
+| One Terraform layer | Its own checks. Bootstrap also renders both manifest profiles. |
+| Image bundle | Cluster checks, including image verification and the upgrade simulation |
+| Environment profiles | Cluster, bootstrap, identity and manifests |
+| Argo CD | Manifests. Shared Argo CD values and the Pocket ID hostname also select bootstrap. |
+| Scripts, workflows or tests | Python tests in `manifests`. Changes to rendering inputs also run Terraform and Helm. |
+| Shared validation logic, unknown paths or an uncertain comparison | Full suite |
+
+Keep the selector and its tests up to date when adding cross-directory dependencies. Manual Validate runs and Graphite queue pushes to `gtmq_*` run the full suite. Deleting a queue branch starts no jobs.
 
 ## Dependency updates
 
