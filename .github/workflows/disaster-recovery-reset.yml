@@ -1,0 +1,54 @@
+name: Disaster recovery state reset
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: Type reset-dead-cluster to archive and reset Terraform state for a dead cluster
+        type: string
+        required: true
+      recovery:
+        description: Type verified to confirm an off-cluster/S3 backup and offline age key are verified
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+  id-token: write
+
+concurrency:
+  group: >-
+    ${{ github.ref == 'refs/heads/main' && inputs.confirmation == 'reset-dead-cluster' &&
+        inputs.recovery == 'verified' && 'terraform-deploy' || github.run_id }}
+  queue: max
+
+jobs:
+  reset:
+    if: >-
+      github.ref == 'refs/heads/main' && inputs.confirmation == 'reset-dead-cluster' &&
+      inputs.recovery == 'verified'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+      AWS_IAM_ROLE: ${{ vars.AWS_IAM_ROLE }}
+      TF_VAR_aws_region: ${{ vars.AWS_REGION }}
+      CONFIRMATION: ${{ inputs.confirmation }}
+      RECOVERY: ${{ inputs.recovery }}
+      PYTHONPATH: .github/scripts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - name: Validate reset request
+        run: python3 .github/scripts/dr_reset.py check-inputs
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
+        with:
+          version: '1.106.6'
+          oauth-client-id: ${{ vars.TS_CLIENT_ID }}
+          audience: ${{ vars.TS_AUDIENCE }}
+          tags: tag:ci
+      - uses: ./.github/actions/aws
+      - name: Verify dead cluster, archive states, and reset to disabled
+        run: python3 .github/scripts/dr_reset.py reset

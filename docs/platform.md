@@ -23,7 +23,7 @@ If the Hetzner project disappears, the operator must be able to rebuild services
 | --- | --- |
 | Lose at most 24 hours of account changes | [Nightly backups](../.github/workflows/backup-pocket-id.yml) encrypt `/app/data` to the offline `age` public key after SQLite and state checks and upload to a separate versioned S3 bucket. A [freshness check](../.github/workflows/check-pocket-id-backup.yml) alerts if the newest archive exceeds 26 hours. Keep running a manual offline decryption check before planned maintenance. |
 | Recover hosted application data | The tools cover Pocket ID today. Add storage and recovery support when an application needs it. |
-| Recover without the old cluster | The [deployment safeguards](architecture.md#when-the-cluster-disappears) can block routine workflows after a sudden loss. Full recovery remains unproven. |
+| Recover without the old cluster | The [guarded state reset](../.github/workflows/disaster-recovery-reset.yml) and [sudden project loss runbook](operations.md#sudden-project-loss-full-rebuild) implement the **Full rebuild** path (archiving state, checking live API refusal and reconciling `02-bootstrap`/`03-identity` on restore). A live sudden-loss **Recovery rehearsal** remains pending ([issue #49](https://github.com/KurzaCationer/infrastructure/issues/49)). |
 
 ## How to measure recovery
 

@@ -245,6 +245,89 @@ def get_bws_access_token(cached_token: str | None = None) -> str:
     return token
 
 
+def refresh_bootstrap_encryption_key_state(
+    repo_root: Path,
+    repo: str,
+    bws_token: str,
+    backup_encryption_key: str,
+) -> None:
+    require_tools("terraform")
+    state_bucket = gh_variable_get(repo, "TF_STATE_BUCKET", required=True)
+    aws_region = gh_variable_get(repo, "AWS_REGION", required=True)
+    bw_org_id = gh_variable_get(repo, "BWS_ORGANIZATION_ID", required=True)
+    bw_project_id = gh_variable_get(repo, "BWS_IDENTITY_PROJECT_ID", required=True)
+    ts_domain = gh_variable_get(repo, "TS_MAGICDNS_DOMAIN", required=True)
+    assert state_bucket and aws_region and bw_org_id and bw_project_id and ts_domain
+
+    bootstrap_dir = repo_root / "terraform" / "layers" / "02-bootstrap"
+    print("Refreshing terraform/layers/02-bootstrap encryption key state...", flush=True)
+    init_proc = subprocess.run(
+        [
+            "terraform",
+            f"-chdir={bootstrap_dir}",
+            "init",
+            "-reconfigure",
+            "-input=false",
+            "-lockfile=readonly",
+            f"-backend-config=bucket={state_bucket}",
+            f"-backend-config=region={aws_region}",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if init_proc.returncode != 0:
+        err = init_proc.stderr.strip().replace(bws_token, "[redacted]").replace(backup_encryption_key, "[redacted]")
+        raise RestoreError(f"terraform/layers/02-bootstrap init failed: {err}")
+
+    env = {
+        **os.environ,
+        "BW_ACCESS_TOKEN": bws_token,
+        "TF_VAR_state_bucket": state_bucket,
+        "TF_VAR_aws_region": aws_region,
+        "TF_VAR_bitwarden_organization_id": bw_org_id,
+        "TF_VAR_bitwarden_identity_project_id": bw_project_id,
+        "TF_VAR_tailscale_magicdns_domain": ts_domain,
+        # bitwarden_operator_access_token is ephemeral/write-only (data_wo);
+        # -refresh-only never writes it, so only satisfy variable validation if unset.
+        "TF_VAR_bitwarden_operator_access_token": (
+            os.environ.get("TF_VAR_bitwarden_operator_access_token")
+            or os.environ.get("BWS_OPERATOR_ACCESS_TOKEN")
+            or "unused-for-refresh"
+        ),
+        "TF_LOG": "OFF",
+        "TF_LOG_PROVIDER": "OFF",
+        "CHECKPOINT_DISABLE": "1",
+    }
+    refresh_proc = subprocess.run(
+        [
+            "terraform",
+            f"-chdir={bootstrap_dir}",
+            "apply",
+            "-refresh-only",
+            "-target=bitwarden-secrets_secret.pocket_id_encryption",
+            "-input=false",
+            "-no-color",
+            "-auto-approve",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if refresh_proc.returncode != 0:
+        err = refresh_proc.stderr.strip().replace(bws_token, "[redacted]").replace(backup_encryption_key, "[redacted]")
+        raise RestoreError(f"terraform/layers/02-bootstrap refresh failed: {err}")
+
+    bootstrap_state = read_state("bootstrap")
+    key_record = bootstrap_state.get(("bitwarden-secrets_secret", "pocket_id_encryption"))
+    if not key_record or key_record.get("value") != backup_encryption_key:
+        raise RestoreError(
+            "Bootstrap state pocket_id_encryption.value does not match the restored backup key after refresh."
+        )
+    print("Verified terraform/layers/02-bootstrap state matches restored encryption key.", flush=True)
+
+
 def reconcile_encryption_key(
     k: Kubectl,
     repo: str,
@@ -253,6 +336,7 @@ def reconcile_encryption_key(
     backup_key_sha256: str,
     work_dir: Path,
     bws_token: str | None = None,
+    repo_root: Path | None = None,
 ) -> str | None:
     if cluster_state["current_encryption_key_sha256"] == backup_key_sha256:
         print("Cluster encryption-key already matches backup.", flush=True)
@@ -321,6 +405,12 @@ def reconcile_encryption_key(
             synced_api_key = read_k8s_secret_value(sec, "api-key")
             if synced_key and synced_api_key and sha256_bytes(synced_key.encode("utf-8")) == backup_key_sha256:
                 print("Verified Secret/pocket-id now contains the matching encryption-key.", flush=True)
+                refresh_bootstrap_encryption_key_state(
+                    repo_root or Path(__file__).resolve().parents[1],
+                    repo,
+                    token,
+                    backup_encryption_key,
+                )
                 return token
         time.sleep(3)
 
@@ -512,11 +602,92 @@ def identity_resources(identity_dir: Path) -> set[str]:
     return {line.strip() for line in result.stdout.splitlines() if line.strip()}
 
 
+def verify_tracked_identity(
+    k: Kubectl,
+    api_key: str,
+    sqlite_dbs: list[dict[str, Any]],
+    *,
+    secret_payload: dict[str, Any] | None = None,
+    resume_mode: bool = False,
+) -> None:
+    identity = read_state("identity")
+    group = identity.get(("pocketid_group", "argocd_admins"))
+    tracked_group_id = group.get("id") if isinstance(group, dict) else None
+    if not tracked_group_id:
+        raise RestoreError("Tracked argocd_admins group is missing an ID in 03-identity state.")
+
+    if not resume_mode and any(db.get("argocd_admins_group_id") not in (None, tracked_group_id) for db in sqlite_dbs):
+        raise RestoreError("Tracked argocd-admins group ID does not match the restored archive.")
+
+    client = identity.get(("pocketid_client", "argocd"))
+    bw_client = identity.get(("bitwarden-secrets_secret", "argocd_client"))
+    k8s_oidc = identity.get(("kubernetes_secret_v1", "argocd_oidc"))
+    client_secret = client.get("client_secret") if isinstance(client, dict) else None
+    bw_secret = bw_client.get("value") if isinstance(bw_client, dict) else None
+    k8s_secret = (k8s_oidc.get("data") or {}).get("client-secret") if isinstance(k8s_oidc, dict) else None
+
+    if (
+        not isinstance(client, dict)
+        or client.get("client_id") != "argocd"
+        or not client_secret
+        or client_secret != bw_secret
+        or client_secret != k8s_secret
+    ):
+        raise RestoreError(
+            "Tracked argocd client secret does not match between Pocket ID, Bitwarden, and Kubernetes in 03-identity state."
+        )
+
+    if not resume_mode:
+        archive_oidc = (secret_payload or {}).get("argocd_oidc_client_secret")
+        if not archive_oidc:
+            raise RestoreError(
+                "Backup archive is missing argocd_oidc_client_secret; cannot verify tracked argocd client."
+            )
+        if archive_oidc != client_secret:
+            raise RestoreError(
+                "Tracked argocd client secret in 03-identity state does not match the restored backup archive."
+            )
+
+    client_path = "/api/admin/clients/argocd"
+    with port_forward_pocket_id(k) as local_base:
+        groups = pocket_api_request(local_base, api_key, "GET", "/api/admin/user-groups?search=argocd-admins")
+        items = groups.get("data") if isinstance(groups, dict) else None
+        if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+            raise RestoreError("Unexpected Pocket ID group response while verifying tracked identity.")
+        matches = [g.get("id") for g in items if g.get("name") == "argocd-admins"]
+        if len(matches) != 1 or matches[0] != tracked_group_id:
+            raise RestoreError("Tracked argocd-admins group ID does not match live Pocket ID.")
+
+        live_client = pocket_api_request(local_base, api_key, "GET", client_path, allow_missing=True)
+        if (
+            not isinstance(live_client, dict)
+            or live_client.get("id") != "argocd"
+            or live_client.get("name") != "Argo CD"
+        ):
+            raise RestoreError("Tracked argocd client is missing or mismatched in live Pocket ID.")
+
+    if resume_mode:
+        print(
+            "Verified tracked argocd-admins group and argocd client match live Pocket ID and 03-identity state "
+            "(archive comparison skipped in --resume-identity mode).",
+            flush=True,
+        )
+    else:
+        print(
+            "Verified tracked argocd-admins group and argocd client match the restored archive, "
+            "03-identity state, and live Pocket ID.",
+            flush=True,
+        )
+
+
 def reconcile_identity_for_fresh_rebuild(
     k: Kubectl,
     repo_root: Path,
     repo: str,
     sqlite_dbs: list[dict[str, Any]],
+    *,
+    secret_payload: dict[str, Any] | None = None,
+    resume_mode: bool = False,
 ) -> None:
     require_tools("terraform", "gh")
     state_bucket = gh_variable_get(repo, "TF_STATE_BUCKET", required=True)
@@ -547,15 +718,22 @@ def reconcile_identity_for_fresh_rebuild(
     has_group = "pocketid_group.argocd_admins" in tracked
     has_client = "pocketid_client.argocd" in tracked
 
-    if has_group and has_client:
-        print("Identity Terraform state already tracks argocd-admins and argocd client.", flush=True)
-        return
-
-    banner("RECONCILING FRESH-REBUILD TERRAFORM IDENTITY STATE")
     k8s_secret = k.json("-n", NAMESPACE, "get", "secret", K8S_SECRET_NAME)
     api_key = read_k8s_secret_value(k8s_secret, "api-key") if k8s_secret else None
     if not api_key:
         raise RestoreError(f"Secret {NAMESPACE}/{K8S_SECRET_NAME} is missing api-key.")
+
+    if has_group and has_client:
+        verify_tracked_identity(
+            k,
+            api_key,
+            sqlite_dbs,
+            secret_payload=secret_payload,
+            resume_mode=resume_mode,
+        )
+        return
+
+    banner("RECONCILING FRESH-REBUILD TERRAFORM IDENTITY STATE")
 
     # A missing state entry is not enough to identify a client by display name.
     # Pocket ID v3 uses the client ID directly under /api/admin/clients.
@@ -778,7 +956,7 @@ def main(argv: list[str] | None = None) -> int:
         with maintenance(args.repository, uid, args.maintenance_run) as owner:
             restrict_access(k, args.repository, uid, owner)
             k.run("-n", NAMESPACE, "exec", f"deploy/{DEPLOYMENT}", "--", "/app/pocket-id", "healthcheck")
-            reconcile_identity_for_fresh_rebuild(k, repo_root, args.repository, [])
+            reconcile_identity_for_fresh_rebuild(k, repo_root, args.repository, [], resume_mode=True)
             if should_release(args):
                 publish(k, args.repository, uid, owner=owner)
                 print("Identity reconciliation complete. Public access enabled.")
@@ -866,6 +1044,7 @@ def main(argv: list[str] | None = None) -> int:
                         backup_encryption_key=backup_key,
                         backup_key_sha256=backup_key_sha256,
                         work_dir=work_dir,
+                        repo_root=repo_root,
                     )
                     progress.safe_to_resume = False
                     result = k.run("-n", NAMESPACE, "exec", pod, "--", "sh", "-c", INSTALL_DATA)
@@ -882,6 +1061,8 @@ def main(argv: list[str] | None = None) -> int:
                     repo_root=repo_root,
                     repo=args.repository,
                     sqlite_dbs=sqlite_dbs,
+                    secret_payload=secret_payload,
+                    resume_mode=False,
                 )
 
             released = should_release(args)
