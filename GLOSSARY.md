@@ -31,3 +31,7 @@ Recovery of the **Platform**, its **Hosted applications** and their data after l
 
 **Recovery rehearsal**:
 A trial of a **Full rebuild** in a temporary environment isolated from production.
+
+**Foundation**:
+The durable, account-level cloud resources and backup stores that outlive a **Fresh installation** or **Full rebuild** and are never torn down with the **Platform**.
+_Avoid_: Bootstrap, base cluster
