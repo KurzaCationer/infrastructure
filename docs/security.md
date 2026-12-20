@@ -16,16 +16,24 @@ The `kurza-infrastructure-eso-reader` IAM user's access key is stored only in Gi
 
 ## Rotate a credential
 
-For routine rotation, verify the replacement before revoking the old credential. Revoke compromised credentials promptly. Use [`scripts/rotate-secret.py`](../scripts/rotate-secret.py) locally (never in CI):
+For routine rotation, verify the replacement before revoking the old credential. Revoke compromised credentials promptly. Use [`scripts/rotate-secret.py`](../scripts/rotate-secret.py) locally (never in CI). Run it with no arguments to list all rotatable targets, modes, and destinations; pass multiple targets to chain rotations in one session (reusing runtime bootstrap credentials in memory per account).
+
+Runtime-only bootstrap credentials (never stored in SSM, GitHub, or Terraform state) can be passed via env var or pasted interactively when prompted:
+
+- `CF_BOOTSTRAP_TOKEN` — primary Cloudflare account (`Account API Tokens: Write`, `Zone: Read`) for `cf-waf-token` and `cloudflare-external-dns-token`.
+- `CF_MELANIE_BOOTSTRAP_TOKEN` — separate Cloudflare account for `cloudflare-external-dns-melanie-token`.
+- `TS_ADMIN_API_KEY` — Tailscale admin API access token for `tailscale-operator-oauth`.
 
 | Credential | Command and verification |
 | --- | --- |
-| ESO IAM access key | `python3 scripts/rotate-secret.py eso-key` creates a second key, updates GitHub Secrets, and increments `ESO_AWS_CREDENTIALS_REVISION`. Run Deploy, verify `ClusterSecretStore/aws-ssm` is `Valid` and all 6 `ExternalSecret`s are `SecretSynced`, then run `--prune <OLD_ACCESS_KEY_ID>`. |
-| Hetzner token | `python3 scripts/rotate-secret.py hcloud-token`. Verify on the next approved Deploy or image build before revoking the old token. |
-| Tailscale operator OAuth | `python3 scripts/rotate-secret.py tailscale-operator-client-secret`. Force-sync `tailscale/tailscale-operator-oauth`, run `kubectl -n tailscale rollout restart deployment/operator`, and verify private Argo CD access. |
-| DNS tokens | Rotate one account at a time (`cloudflare-external-dns-token` or `cloudflare-external-dns-melanie-token`). Force-sync `cert-manager` and the affected DNS namespace, restart that controller, and check records and certificate renewal. |
-| Enrollment WAF | `python3 scripts/rotate-secret.py cf-waf-token`. [Restrict and verify access](pocket-id.md#administrator-enrollment) before release. |
+| ESO IAM access key | `python3 scripts/rotate-secret.py eso-key` creates a second key, updates GitHub Secrets, and increments `ESO_AWS_CREDENTIALS_REVISION`. After running Deploy, confirm interactively (or pass `--prune <OLD_ACCESS_KEY_ID>`) once `ClusterSecretStore/aws-ssm` is `Valid` and all 6 `ExternalSecret`s are `SecretSynced`. |
+| Hetzner token | `python3 scripts/rotate-secret.py hcloud-token` (manual only — Hetzner has no token API). Verify on the next approved Deploy or image build before revoking the old token. |
+| Tailscale operator OAuth | `python3 scripts/rotate-secret.py tailscale-operator-oauth` (alias: `tailscale-operator-client-secret`) creates a new OAuth client (`services`, `devices:core`, `auth_keys` on `tag:kurza-k8s-operator`), writes both client ID and secret to SSM, verifies token exchange, force-syncs `tailscale/tailscale-operator-oauth`, restarts `deployment/operator`, waits for readiness, and prompts to prune the old client after you verify private Argo CD access. |
+| DNS tokens | `python3 scripts/rotate-secret.py cloudflare-external-dns-token` or `cloudflare-external-dns-melanie-token` (optional `--ttl-days <N>`) creates a zone-scoped Account API Token (`Zone Read`, `DNS Write`), verifies it, force-syncs `cert-manager` and the affected DNS namespace, restarts that controller, and prompts to prune the old token. |
+| Enrollment WAF | `python3 scripts/rotate-secret.py cf-waf-token` (optional `--ttl-days <N>`) creates a zone-scoped Account API Token (`Zone Read`, `Zone WAF Write`) for the zone serving `pocket-host.txt`, verifies token and WAF ruleset access, and prompts to prune the old token. [Restrict and verify access](pocket-id.md#administrator-enrollment) before release. |
 | Pocket ID encryption key | Preserve the [matching key](pocket-id-encryption-key.md) for the lifetime of the database. `scripts/rotate-secret.py` explicitly refuses to rotate it. |
+
+Pass `--manual` (or `--from-stdin`) on Cloudflare/Tailscale targets to paste a console-minted value instead of calling provider APIs, and `--no-verify` to skip automated `kubectl`/prune prompts (use `--prune <ID>` later).
 
 ## Node enrollment
 
