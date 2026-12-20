@@ -15,7 +15,7 @@ def workflow(name):
 
 class WorkflowTests(unittest.TestCase):
     def test_mutations_queue_and_validation_has_no_cloud_identity(self):
-        for name in ("deploy", "destroy", "pocket-id-enrollment", "backup-pocket-id"):
+        for name in ("deploy", "destroy", "pocket-id-enrollment", "backup-pocket-id", "disaster-recovery-reset"):
             data = workflow(name)
             self.assertIn("terraform-deploy", data["concurrency"]["group"])
             self.assertEqual(data["concurrency"]["queue"], "max")
@@ -66,6 +66,22 @@ class WorkflowTests(unittest.TestCase):
                                     commands),
                          ["preflight", "begin-destroy", "destroy identity", "cleanup_bootstrap",
                           "destroy bootstrap", "destroy cluster", "finish-destroy"])
+
+    def test_dr_reset_guards_and_order(self):
+        data = workflow("disaster-recovery-reset")
+        inputs = data["on"]["workflow_dispatch"]["inputs"]
+        self.assertEqual(set(inputs), {"confirmation", "recovery"})
+        self.assertEqual(inputs["confirmation"]["required"], "true")
+        self.assertEqual(inputs["recovery"]["required"], "true")
+        self.assertIn("inputs.confirmation == 'reset-dead-cluster'", data["concurrency"]["group"])
+        self.assertIn("inputs.recovery == 'verified'", data["concurrency"]["group"])
+        job = data["jobs"]["reset"]
+        self.assertIn("inputs.confirmation == 'reset-dead-cluster'", job["if"])
+        self.assertIn("inputs.recovery == 'verified'", job["if"])
+        commands = [s.get("run", s.get("uses")) for s in job["steps"]]
+        order = ["dr_reset.py check-inputs", "tailscale/github-action", "actions/aws", "dr_reset.py reset"]
+        indices = [next(i for i, cmd in enumerate(commands) if part in cmd) for part in order]
+        self.assertEqual(indices, sorted(indices))
 
     def test_enrollment_warns_when_identity_fails_after_release(self):
         steps = workflow("pocket-id-enrollment")["jobs"]["enrollment"]["steps"]

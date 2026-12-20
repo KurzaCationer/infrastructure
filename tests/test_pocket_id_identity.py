@@ -16,9 +16,21 @@ GROUPS_PATH = "/api/admin/user-groups?search=argocd-admins"
 
 
 class IdentityReconcileTests(PocketTestCase):
+    def make_identity_state(
+        self, *, group_id=GROUP_ID, client_id="argocd", client_secret="oidc-secret",
+        bw_secret="oidc-secret", k8s_secret="oidc-secret",
+    ):
+        return {
+            ("pocketid_group", "argocd_admins"): {"id": group_id},
+            ("pocketid_client", "argocd"): {"client_id": client_id, "client_secret": client_secret},
+            ("bitwarden-secrets_secret", "argocd_client"): {"value": bw_secret},
+            ("kubernetes_secret_v1", "argocd_oidc"): {"data": {"client-secret": k8s_secret}},
+        }
+
     def run_identity(
         self, *, tracked="", client_id="argocd", client_name="Argo CD", answer="replace",
-        import_status=0, saved_group=GROUP_ID, concurrent_apply=False, mutate_client=False,
+        import_status=0, saved_group=GROUP_ID, live_group=GROUP_ID, concurrent_apply=False,
+        mutate_client=False, identity_state=None, secret_payload=None, resume_mode=False,
     ):
         """Run reconcile_identity_for_fresh_rebuild against fake Terraform and Pocket ID API.
 
@@ -27,6 +39,7 @@ class IdentityReconcileTests(PocketTestCase):
         k = FakeKubectl({SECRET_KEY: {"data": {"api-key": b64(TOKEN)}}})
         self.events, self.prompts, self.port_forwards = [], 0, 0
         client_gets = 0
+        state_map = identity_state if identity_state is not None else self.make_identity_state()
 
         def fake_tf(cmd, **kwargs):
             nonlocal tracked
@@ -48,7 +61,7 @@ class IdentityReconcileTests(PocketTestCase):
             self.assertEqual((url, key), (BASE_URL, TOKEN))
             self.events.append((method, path))
             if (method, path) == ("GET", GROUPS_PATH):
-                return {"data": [{"name": "argocd-admins", "id": GROUP_ID}]}
+                return {"data": [{"name": "argocd-admins", "id": live_group}]}
             if (method, path) == ("GET", CLIENT_PATH):
                 client_gets += 1
                 name = "Changed" if mutate_client and client_gets > 1 else client_name
@@ -57,10 +70,16 @@ class IdentityReconcileTests(PocketTestCase):
                 return None
             raise AssertionError(f"Unexpected API call: {method} {path}")
 
+        dbs = [] if resume_mode else [{"argocd_admins_group_id": saved_group}]
+        payload = secret_payload if secret_payload is not None else (
+            None if resume_mode else {"argocd_oidc_client_secret": "oidc-secret"}
+        )
+
         with (
             patch.object(restore_mod, "require_tools"),
             patch.object(restore_mod, "gh_variable_get", side_effect=["bucket", "eu-central-1"]),
             patch.object(restore_mod.subprocess, "run", side_effect=fake_tf),
+            patch.object(restore_mod, "read_state", return_value=state_map),
             patch.object(restore_mod, "port_forward_pocket_id", return_value=contextlib.nullcontext(BASE_URL)) as pf,
             patch.object(restore_mod, "pocket_api_request", side_effect=fake_api),
             patch.object(restore_mod, "urlopen", side_effect=AssertionError("unexpected public request")),
@@ -68,14 +87,46 @@ class IdentityReconcileTests(PocketTestCase):
         ):
             try:
                 restore_mod.reconcile_identity_for_fresh_rebuild(
-                    k, REPO_ROOT, "owner/repo", [{"argocd_admins_group_id": saved_group}]
+                    k, REPO_ROOT, "owner/repo", dbs, secret_payload=payload, resume_mode=resume_mode
                 )
             finally:
                 self.prompts, self.port_forwards = prompt.call_count, pf.call_count
 
-    def test_skips_when_already_tracked(self):
+    def test_verifies_when_already_tracked_instead_of_skipping(self):
         self.run_identity(tracked="pocketid_group.argocd_admins\npocketid_client.argocd")
-        self.assertEqual((self.events, self.port_forwards), (["init", "state"], 0))
+        self.assertEqual(self.port_forwards, 1)
+        self.assertEqual(self.events, ["init", "state", ("GET", GROUPS_PATH), ("GET", CLIENT_PATH)])
+
+    def test_tracked_mismatch_fails_fast_without_leaking_secrets(self):
+        tracked = "pocketid_group.argocd_admins\npocketid_client.argocd"
+        cases = (
+            ({"saved_group": "other-group"}, "does not match the restored archive"),
+            ({"live_group": "other-live-group"}, "does not match live Pocket ID"),
+            ({"identity_state": self.make_identity_state(bw_secret="wrong-bw")}, "Bitwarden"),
+            ({"identity_state": self.make_identity_state(k8s_secret="wrong-k8s")}, "Kubernetes"),
+            ({"secret_payload": {"argocd_oidc_client_secret": "other-oidc"}}, "restored backup archive"),
+            ({"secret_payload": {}}, "missing argocd_oidc_client_secret"),
+            ({"client_id": None}, "missing or mismatched"),
+            ({"client_name": "Wrong Name"}, "missing or mismatched"),
+        )
+        for kwargs, pattern in cases:
+            with self.subTest(kwargs=kwargs), self.assertRaisesRegex(restore_mod.RestoreError, pattern) as err:
+                self.run_identity(tracked=tracked, **kwargs)
+            msg = str(err.exception)
+            self.assertNotIn("oidc-secret", msg)
+            self.assertNotIn("wrong-bw", msg)
+            self.assertNotIn("wrong-k8s", msg)
+            self.assertNotIn("other-oidc", msg)
+            self.assertNotIn(TOKEN, msg)
+
+    def test_resume_mode_skips_archive_but_still_verifies_live_and_state(self):
+        tracked = "pocketid_group.argocd_admins\npocketid_client.argocd"
+        self.run_identity(tracked=tracked, resume_mode=True)
+        self.assertEqual(self.port_forwards, 1)
+        self.assertEqual(self.events, ["init", "state", ("GET", GROUPS_PATH), ("GET", CLIENT_PATH)])
+
+        with self.assertRaisesRegex(restore_mod.RestoreError, "does not match live Pocket ID"):
+            self.run_identity(tracked=tracked, resume_mode=True, live_group="drifted-group")
 
     def test_import_through_port_forward_before_client_replacement(self):
         self.run_identity()

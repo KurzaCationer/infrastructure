@@ -143,12 +143,16 @@ class EncryptionKeyTests(PocketTestCase):
         with (
             patch.object(restore_mod, "require_tools"),
             patch.object(restore_mod, "bws_server_args", return_value=["--server-url", "https://vault.bitwarden.eu"]),
+            patch.object(restore_mod, "refresh_bootstrap_encryption_key_state") as refresh_state,
             patch.object(restore_mod.time, "sleep") as sleep,
             patch.dict(os.environ, {"BWS_ACCESS_TOKEN": "token-abc"}, clear=True),
             patch.object(restore_mod.subprocess, "run", return_value=bws_ok) as bws,
         ):
-            returned = restore_mod.reconcile_encryption_key(k, "owner/repo", state, backup_key, backup_sha, self.tmp)
+            returned = restore_mod.reconcile_encryption_key(
+                k, "owner/repo", state, backup_key, backup_sha, self.tmp, repo_root=REPO_ROOT
+            )
         self.assertEqual(returned, "token-abc")
+        refresh_state.assert_called_once_with(REPO_ROOT, "owner/repo", "token-abc", backup_key)
         self.assertEqual(bws.call_args.args[0], [
             "bws", "--server-url", "https://vault.bitwarden.eu", "secret", "edit",
             "--output", "none", "--value", backup_key, "bw-enc-1",
@@ -158,6 +162,68 @@ class EncryptionKeyTests(PocketTestCase):
         self.assertEqual(k.calls[0][:4], ("-n", "pocket-id", "annotate", "bitwardensecret"))
         self.assertEqual(k.calls[1], ("-n", "pocket-id", "delete", "secret", "pocket-id", "--ignore-not-found=true"))
         self.assertEqual(k.calls[2:], [SECRET_KEY] * 4)
+
+    def test_refresh_bootstrap_encryption_key_state_checks_match_and_drift(self):
+        backup_key = "restored-encryption-key"
+        gh_vars = ["state-bucket", "eu-central-1", "org-1", "proj-1", "example.ts.net"]
+        tf_calls = []
+
+        def fake_tf(cmd, **kwargs):
+            tf_calls.append((cmd, kwargs.get("env")))
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with (
+            patch.object(restore_mod, "require_tools"),
+            patch.object(restore_mod, "gh_variable_get", side_effect=gh_vars),
+            patch.object(restore_mod.subprocess, "run", side_effect=fake_tf),
+            patch.object(
+                restore_mod,
+                "read_state",
+                return_value={("bitwarden-secrets_secret", "pocket_id_encryption"): {"value": backup_key}},
+            ),
+            patch.dict(os.environ, {}, clear=True),
+        ):
+            restore_mod.refresh_bootstrap_encryption_key_state(REPO_ROOT, "owner/repo", "tok-123", backup_key)
+
+        self.assertEqual(tf_calls[0][0][2], "init")
+        apply_cmd, apply_env = tf_calls[1]
+        self.assertIn("-refresh-only", apply_cmd)
+        self.assertIn("-target=bitwarden-secrets_secret.pocket_id_encryption", apply_cmd)
+        self.assertIn("-auto-approve", apply_cmd)
+        self.assertEqual(apply_env["BW_ACCESS_TOKEN"], "tok-123")
+        self.assertEqual(apply_env["TF_VAR_bitwarden_operator_access_token"], "unused-for-refresh")
+
+        with (
+            patch.object(restore_mod, "require_tools"),
+            patch.object(restore_mod, "gh_variable_get", side_effect=gh_vars),
+            patch.object(restore_mod.subprocess, "run", side_effect=fake_tf),
+            patch.object(
+                restore_mod,
+                "read_state",
+                return_value={("bitwarden-secrets_secret", "pocket_id_encryption"): {"value": "stale-key"}},
+            ),
+            patch.dict(os.environ, {"BWS_OPERATOR_ACCESS_TOKEN": "op-tok"}, clear=True),
+            self.assertRaisesRegex(restore_mod.RestoreError, "does not match the restored backup key"),
+        ):
+            restore_mod.refresh_bootstrap_encryption_key_state(REPO_ROOT, "owner/repo", "tok-123", backup_key)
+
+    def test_refresh_bootstrap_state_redacts_secrets_on_failure(self):
+        gh_vars = ["state-bucket", "eu-central-1", "org-1", "proj-1", "example.ts.net"]
+        backup_key = "secret-enc-key"
+        token = "secret-bws-token"
+        failed = subprocess.CompletedProcess(["terraform"], 1, "", f"boom {token} {backup_key}")
+        with (
+            patch.object(restore_mod, "require_tools"),
+            patch.object(restore_mod, "gh_variable_get", side_effect=gh_vars),
+            patch.object(restore_mod.subprocess, "run", side_effect=[
+                subprocess.CompletedProcess(["terraform"], 0, "", ""),
+                failed,
+            ]),
+            self.assertRaises(restore_mod.RestoreError) as err,
+        ):
+            restore_mod.refresh_bootstrap_encryption_key_state(REPO_ROOT, "owner/repo", token, backup_key)
+        self.assertNotIn(token, str(err.exception))
+        self.assertNotIn(backup_key, str(err.exception))
 
 
 class AccessControlTests(PocketTestCase):
@@ -188,7 +254,7 @@ class AccessControlTests(PocketTestCase):
             ):
                 self.assertEqual(restore_mod.main(["--resume-identity", "--repository", "owner/repo"]), 0)
                 restrict.assert_called_once_with(k, "owner/repo", "one", "101")
-                reconcile.assert_called_once_with(k, REPO_ROOT, "owner/repo", [])
+                reconcile.assert_called_once_with(k, REPO_ROOT, "owner/repo", [], resume_mode=True)
                 if answer == "y":
                     publish.assert_called_once_with(k, "owner/repo", "one", owner="101")
                 else:

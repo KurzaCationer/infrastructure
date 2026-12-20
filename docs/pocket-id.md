@@ -60,7 +60,7 @@ python3 scripts/restore-pocket-id.py "$archive" --keep-restricted
 
 1. Inspect the target, image, claim UID and key status. Type `restore` only for the intended volume. The script restricts public access before replacing files.
 2. If identity state is missing, the script can import the restored admin group. Typing `replace` removes the untracked Argo CD client and interrupts SSO until release recreates it.
-3. **Check identity before release.** When Terraform already tracks both group and client, [restore](../scripts/restore-pocket-id.py) skips matching them to the archive. Verify the group and client credentials privately against the intended state. A changed Bitwarden key may also leave bootstrap state stale. Stop on any mismatch.
+3. **Check identity before release.** When `bws secret edit` updates the encryption key, [restore](../scripts/restore-pocket-id.py) refreshes `02-bootstrap` state (`bitwarden-secrets_secret.pocket_id_encryption`) and confirms it matches the backup key. When Terraform already tracks both group and client, it verifies them against the archive, `03-identity` state and live Pocket ID and stops on any mismatch.
 4. Verify the previous administrator can sign in from an allowed address. Follow [release and SSO checks](#administrator-enrollment). Take a new backup and verify it against the recovered states.
 
 ### Resume interrupted identity recovery

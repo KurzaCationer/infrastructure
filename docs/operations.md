@@ -77,3 +77,28 @@ Dispatch with `confirmation=destroy` and either `recovery=verified` for a checke
 Preflight checks populated layers before setting `destroying`. Identity needs the public Pocket ID API. Never expose an unclaimed installation to unblock teardown. Keep Tailscale running until private ingress cleanup finishes.
 
 Cleanup removes identity, runs [cleanup_bootstrap.py](../.github/scripts/cleanup_bootstrap.py) to delete the root `Application` and Tailscale ingress resources, then removes bootstrap and cluster in order. Repair interruptions and dispatch again. Expect `disabled` only after success. Verify remaining volumes, snapshots, DNS, WAF rules and tailnet devices. Keep S3 history.
+
+## Sudden project loss (Full rebuild)
+
+Use this runbook only when the hosting project has disappeared and the old Kubernetes and Pocket ID APIs are permanently gone while S3 state and backups survive. For a live cluster, use [Destroy](#destroy).
+
+1. **Verify recovery offline first.** Download the newest encrypted archive from `BACKUP_BUCKET` (under `pocket-id/`) and confirm it decrypts cleanly with your offline `age` private key against the surviving `02-bootstrap` and `03-identity` states (`scripts/restore-pocket-id.py --verify-only --identity /path/to/pocket-id-backup.agekey <archive>`). Stop if verification fails.
+2. **Reset stale state.** Dispatch [Disaster recovery state reset](../.github/workflows/disaster-recovery-reset.yml) manually on `main` with `confirmation=reset-dead-cluster` and `recovery=verified`. Under the shared `terraform-deploy` lock, the workflow:
+   - Requires S3 state bucket versioning to be `Enabled`.
+   - Connects to the tailnet and refuses to run if the recorded Kubernetes API responds (including HTTP 401/403).
+   - Copies all present state objects and `cluster/deployment-status` to `archive/<utc>/` and verifies each copy with SHA-256.
+   - Replaces present `.tfstate` files with empty valid Terraform v4 states and sets `cluster/deployment-status` to `disabled`.
+3. **Inspect surviving external side effects.** Work through the checklist printed in the workflow summary:
+   - **Bitwarden Secrets Manager**: inspect the identity project for orphan generated secrets (`pocket-id-encryption-key`, `pocket-id-provisioning-api-key`, `argocd-pocket-id-client-secret`) before a fresh `Deploy`.
+   - **Tailscale**: remove stale `tag:kurza-cluster` node devices and `tag:kurza-k8s-proxy` proxy devices; check `svc:argocd` for stale backends or approvals.
+   - **Cloudflare**: review retained DNS records for both accounts (`kurza.nl`, `dylannas.nl`, `melanievandegraaf.nl`) and verify the Pocket ID enrollment WAF rule.
+   - **Hetzner**: confirm the old project, server and volumes are gone and check CAX21 capacity and Leap Micro ARM snapshot availability in `nbg1`.
+4. **Rebuild the cluster.** Dispatch [Deploy](../.github/workflows/deploy.yml) manually on `main`. Leave `rebuild_image` off unless a new ARM snapshot is needed. Expect a bound claim, healthy Pocket ID and HTTP 403 on setup and discovery.
+5. **Restore Shared sign-in.** [Fetch the new kubeconfig](access.md#kubeconfig-and-health) and run:
+
+```bash
+python3 scripts/restore-pocket-id.py --identity /path/to/pocket-id-backup.agekey <archive.tar.gz.age> --keep-restricted
+```
+
+   When `bws secret edit` changes the encryption key, the script refreshes `02-bootstrap` state (`bitwarden-secrets_secret.pocket_id_encryption`) and verifies it matches the backup key. When `03-identity` already tracks both `argocd_admins` and `argocd`, the script verifies them against the archive, state and live Pocket ID rather than skipping silently.
+6. **Release and verify.** Verify the previous administrator can sign in from an allowed address, run `python3 scripts/restore-pocket-id.py --release-only` to release public access and provision SSO, then confirm [cluster health](access.md#kubeconfig-and-health), [ingress](#application-ingress) and a fresh verified backup.
