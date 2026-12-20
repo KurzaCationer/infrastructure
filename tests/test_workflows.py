@@ -24,7 +24,18 @@ class WorkflowTests(unittest.TestCase):
                 self.assertEqual(list(data["on"]), ["workflow_dispatch"])
         self.assertIn("schedule", workflow("backup-pocket-id")["on"])
         self.assertIn("schedule", workflow("check-pocket-id-backup")["on"])
-        self.assertEqual(workflow("validate")["permissions"], {"contents": "read"})
+        validate = workflow("validate")
+        self.assertEqual(validate["permissions"], {"contents": "read"})
+        self.assertNotIn("merge_group", validate["on"])
+        self.assertEqual(validate["on"]["push"]["branches"], ["gtmq_*"])
+        self.assertIn("pull_request", validate["on"])
+        self.assertNotIn("branches", validate["on"]["pull_request"] or {})
+        self.assertNotIn("paths", validate["on"]["pull_request"] or {})
+        self.assertEqual(validate["concurrency"]["cancel-in-progress"], "${{ github.event_name == 'pull_request' }}")
+        self.assertEqual(validate["jobs"]["terraform"]["name"], "Validate ${{ matrix.name }}")
+        self.assertEqual([item["name"] for item in validate["jobs"]["terraform"]["strategy"]["matrix"]["include"]],
+                         ["foundation", "cluster", "bootstrap", "identity"])
+        self.assertIn("manifests", validate["jobs"])
 
     def test_build_only_follows_preflight_and_uses_ssm_oidc(self):
         data = workflow("deploy")

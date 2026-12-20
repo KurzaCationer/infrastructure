@@ -46,7 +46,7 @@ terraform -chdir="$dir" init -reconfigure -lockfile=readonly \
   -backend-config="bucket=$TF_STATE_BUCKET" -backend-config="region=$AWS_REGION"
 ```
 
-For planning or import, also set `BW_ACCESS_TOKEN` and `BW_ORGANIZATION_ID`. Use private environment variables for the inputs below. Keep plans, credentials and variable files out of Git and logs.
+Use private environment variables for the inputs below (no Bitwarden credentials are required; secrets are stored in AWS SSM Parameter Store). Keep plans, credentials and variable files out of Git and logs.
 
 ### Cluster
 

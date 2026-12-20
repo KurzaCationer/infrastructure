@@ -1,0 +1,87 @@
+{
+  "$schema": "./profile.schema.json",
+  "profile": "production",
+  "environment": "production",
+  "repoUrl": "https://github.com/KurzaCationer/infrastructure.git",
+  "targetRevision": "main",
+  "awsRegion": "eu-central-1",
+  "awsAccountId": "154009488279",
+  "awsIamRole": "arn:aws:iam::154009488279:role/kurza-infrastructure-github-actions-role",
+  "tfStateBucket": "kurza-infrastructure-tf-state",
+  "backupBucket": "kurza-infrastructure-backups",
+  "tailscaleMagicDnsDomain": "tail293fbc.ts.net",
+  "pocketBackupAgeRecipient": "age1pq1x9v64xd5fccafscy5uuzc2a5az3pccnysayuy9vkxsfq6kuc6ez9y7qh3af62c2dscp2xddzjgrra2pnf2k3drcsp9hgacvclxnqmut6sq7j24jxcqqk7g3ycvgqsvp20uvnq7x70qn583mvfhpr4ns3shexcc6856fef694tx5px824yv3x2c8t8fw3a7azwjj5k5lgfprt5zgdudv7fmr460dfkfgvrpjyx4f9cql4tsmfrds2xrxvdvyxq5fjtdgkugu503n2uwefvlc6esgwtjlmmff47wpvusj5teu52e345xlcyzjdkwvc5qsteh5ntnqapsq947ujj4s43wfc9kqthwn8z7w3fnr6fgrpfslvnncy0qflt3wepec7xnpp72azz3aqnq22csyy53pfdyf3gu52tm6vgnmxskm6m3uga4dnxj5rc0l7gevahqsmqdcf8zmcmgxtr9rsdw4njqwaa26lg5d8jgnc3d29jej8c3rqqjd3whqmse7q4z0ns8ay5z0uhfg3l4z6v8yx8dxrqtvqck8d46632x38825606dgza994z0sj3s7j52u0vntphwfqe6nrpnh0dscgy9fpng82qhnkddvjcgfa6ryqagry5hgrugyfp5y22cj0gv832termccqfnegq9wqq2kdu6mufuvvm7fe208x7spmqfkzfwtsfs8em9yk60vct0l7kda4ssj727q8q8g23ykgx7hykl2cae8nvaqhg9mk6062vtufdfl8zj09n6530h8nd3x3ngfqu02fjznm69k4uleg3n52w9r3z0ajyvnwzpn7kzpw7yhjkg4edth47tgmm4m2fjzrwnqw37f0927l2k9q8ntn488evhjsm6mj69z0qvck62uw3mm4d3853xhz9vsgyvxs94teqgr4cmk4xj5d88df52jzjqpmnq2xzpxk4jxewyk7p3r04zx7m64489yfdjsj46uhfm9cpvp7my4k05ueqgy5pk0rjqsygrxl4n5ndyt8v844phm6rpnp5uzjfm4cs07e96khj84gy5qdafrkee4jazmvs3qstr2epjlt85kn4kmzct5wrkukf95v39qhndpefrcrkkfczmsw967jgprwngnff8kdygcxykdjk2y95yszz6njkv4gr6n80jz5c8pc2sdmmrs3r29tauw0stqqdl7thya3tpeq06rd0v88zg9kzjfc7uhwcukh99qn8fhv2ue423qf9gsehzyvr29w29zp0grppwmcvemdlgfcy0etnvq5df9lj05dkwwqkqr6v6g3u582j63azp4ps4mfp4r60zmsq4rngj57pp7pvvvehvrz4r50p4m9jd9mwvcw0z4qmxvqyv32ld99sttv57vplrztcuzdw7r5e6fhnwkzkpancpuu6atk9sxvgsge9hqddgx9uqztwnmjkj9csmxyuhequz2n3ey5vdpk4m8cv4ph8jtsy7ymfmcwfmng2z4haudzndlyszpnv4hew6nhar63xzad3s2kc8l6zg6jeqgeagttdl0sccqegxstza4024tuwh2fea2sj8kxfhxhgmtl0rtyq7py46pg2hvj0rdwptclrdy25jcdeqewee9qz958ty5p4gznffh954s305m7phv0a4x8w6ekpcqh3s9kxqzq8p36e2vsnaf90zpt0n5dxt6pp4vvsnydmq80nv2pvqad8u7rxyjd6427n5s5gfvdr3rspqlkj5zfj49s4q9d20z4dky3qkpq5snwd2059ms9e33sh7fdjz042fl6js5j4ve0rc5f0x79q7f0v33sg3qjx5ttud2ceu32dmk5a2fzsjdlcn0093w7myuy97eg2eleapc28pfj2lutjj96748agwja839xczquymxmh9xa80f2u089zhqd9lqrc600kftleqsvrmmhqkequd8rlcf",
+  "parameterPrefix": "/kurza-infrastructure",
+  "clusterName": "kurza-infrastructure",
+  "defaultLocation": "nbg1",
+  "allowedLocations": [
+    "nbg1",
+    "fsn1",
+    "hel1"
+  ],
+  "serverType": "cax21",
+  "singleZone": false,
+  "pocketHost": "auth.kurza.nl",
+  "probeHost": null,
+  "acmeEmail": "mail@kurza.nl",
+  "wafRuleRef": "kurza_pocket_id_enrollment",
+  "wafRuleDescription": "Pocket ID operator enrollment",
+  "namespacePrefix": "infrastructure.kurza.nl",
+  "enrollmentAnnotation": "infrastructure.kurza.nl/enrolled-uid",
+  "accounts": {
+    "external-dns": {
+      "parameterName": "/kurza-infrastructure/networking/cloudflare-external-dns-token",
+      "tokenKey": "api-token",
+      "namespaceLabel": "infrastructure.kurza.nl/public-ingress",
+      "dnsLabel": "infrastructure.kurza.nl/public-dns",
+      "txtOwnerId": "kurza-infrastructure",
+      "zones": [
+        {
+          "name": "kurza.nl",
+          "apex": "kurza-nl-root-https",
+          "wildcard": "kurza-nl-https"
+        },
+        {
+          "name": "dylannas.nl",
+          "apex": "dylannas-nl-root-https",
+          "wildcard": "dylannas-nl-https"
+        }
+      ]
+    },
+    "external-dns-melanie": {
+      "parameterName": "/kurza-infrastructure/networking/cloudflare-external-dns-melanie-token",
+      "tokenKey": "api-token-melanie",
+      "namespaceLabel": "infrastructure.melanievandegraaf.nl/public-ingress",
+      "dnsLabel": "infrastructure.melanievandegraaf.nl/public-dns",
+      "txtOwnerId": "tenchi-infrastructure",
+      "zones": [
+        {
+          "name": "melanievandegraaf.nl",
+          "apex": "melanievandegraaf-nl-https",
+          "wildcard": "melanievandegraaf-nl-wildcard-https"
+        }
+      ]
+    }
+  },
+  "includeApps": [
+    "showcase-portfolio"
+  ],
+  "tailscale": {
+    "operatorHostname": "kurza-k8s-operator",
+    "operatorTag": "tag:kurza-k8s-operator",
+    "nodeTag": "tag:kurza-cluster",
+    "proxyTag": "tag:kurza-k8s-proxy",
+    "ingressTag": "tag:kurza-argocd",
+    "ciTag": "tag:ci",
+    "proxyGroup": "argocd-ingress",
+    "ingressName": "argocd",
+    "serviceHost": "argocd",
+    "serviceName": "svc:argocd"
+  },
+  "pocketId": {
+    "adminGroupName": "argocd-admins",
+    "adminGroupFriendlyName": "Argo CD administrators",
+    "oidcClientId": "argocd",
+    "oidcClientName": "Argo CD"
+  }
+}
