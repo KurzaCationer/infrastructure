@@ -68,10 +68,11 @@ Keep [independent operator access](access.md) for recovery. A local Argo CD admi
 
 ## When the cluster disappears
 
-All three Terraform roots keep their former S3 keys. Bootstrap reads cluster state. Identity reads both earlier states.
+All three rebuildable Terraform roots keep their former S3 keys. Bootstrap reads cluster state. Identity reads both earlier states. Persistent account-level AWS resources (backup bucket, state bucket settings, and SSM IAM resources) live in a separate [foundation layer](../terraform/layers/00-foundation/versions.tf) (`foundation/terraform.tfstate`) applied only locally by the **Infrastructure operator**; see [ADR 0004](adr/0004-isolate-persistent-foundation-layer.md).
 
 | S3 object | Why it matters |
 | --- | --- |
+| `foundation/terraform.tfstate` | Tracks persistent **Foundation** resources (`kurza-infrastructure-backups`, state bucket settings, SSM IAM). Never touched by `deploy.yml`, `destroy.yml`, or `dr_reset.py`. |
 | `cluster/terraform.tfstate` | Includes the old server and admin kubeconfig. Downloading it again cannot renew a certificate or recreate the server. |
 | `bootstrap/terraform.tfstate` | Includes generated keys and references. Protect it alongside the matching Pocket ID backup. |
 | `identity/terraform.tfstate` | Tracks the group, client and secrets. Resource names alone cannot prove they match a restored database. |

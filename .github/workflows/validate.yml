@@ -18,6 +18,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - name: foundation
+            dir: 00-foundation
           - name: cluster
             dir: 01-cluster
           - name: bootstrap
