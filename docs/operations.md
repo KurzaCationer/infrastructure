@@ -89,7 +89,7 @@ Use this runbook only when the hosting project has disappeared and the old Kuber
    - Copies all present state objects and `cluster/deployment-status` to `archive/<utc>/` and verifies each copy with SHA-256.
    - Replaces present `.tfstate` files with empty valid Terraform v4 states and sets `cluster/deployment-status` to `disabled`.
 3. **Inspect surviving external side effects.** Work through the checklist printed in the workflow summary:
-   - **Bitwarden Secrets Manager**: inspect the identity project for orphan generated secrets (`pocket-id-encryption-key`, `pocket-id-provisioning-api-key`, `argocd-pocket-id-client-secret`) before a fresh `Deploy`.
+   - **AWS SSM Parameter Store**: inspect `/kurza-infrastructure/identity/` for orphan generated parameters (`pocket-id-encryption-key`, `pocket-id-provisioning-api-key`, `argocd-pocket-id-client-secret`) before a fresh `Deploy`. `02-bootstrap` and `03-identity` create them with `overwrite = true`.
    - **Tailscale**: remove stale `tag:kurza-cluster` node devices and `tag:kurza-k8s-proxy` proxy devices; check `svc:argocd` for stale backends or approvals.
    - **Cloudflare**: review retained DNS records for both accounts (`kurza.nl`, `dylannas.nl`, `melanievandegraaf.nl`) and verify the Pocket ID enrollment WAF rule.
    - **Hetzner**: confirm the old project, server and volumes are gone and check CAX21 capacity and Leap Micro ARM snapshot availability in `nbg1`.
@@ -100,5 +100,5 @@ Use this runbook only when the hosting project has disappeared and the old Kuber
 python3 scripts/restore-pocket-id.py --identity /path/to/pocket-id-backup.agekey <archive.tar.gz.age> --keep-restricted
 ```
 
-   When `bws secret edit` changes the encryption key, the script refreshes `02-bootstrap` state (`bitwarden-secrets_secret.pocket_id_encryption`) and verifies it matches the backup key. When `03-identity` already tracks both `argocd_admins` and `argocd`, the script verifies them against the archive, state and live Pocket ID rather than skipping silently.
+   When `aws ssm put-parameter` updates the encryption key, the script refreshes `02-bootstrap` state (`aws_ssm_parameter.pocket_id_encryption`) and verifies it matches the backup key. When `03-identity` already tracks both `argocd_admins` and `argocd`, the script verifies them against the archive, state and live Pocket ID rather than skipping silently.
 6. **Release and verify.** Verify the previous administrator can sign in from an allowed address, run `python3 scripts/restore-pocket-id.py --release-only` to release public access and provision SSO, then confirm [cluster health](access.md#kubeconfig-and-health), [ingress](#application-ingress) and a fresh verified backup.

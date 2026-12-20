@@ -36,12 +36,11 @@ override_data {
 }
 
 variables {
-  state_bucket                    = "test-state"
-  aws_region                      = "eu-central-1"
-  tailscale_magicdns_domain       = "test.ts.net"
-  eso_aws_access_key_id           = "AKIAEXAMPLEKEYID"
-  eso_aws_secret_access_key       = "mock-secret-access-key"
-  bitwarden_operator_access_token = "local-test-token"
+  state_bucket              = "test-state"
+  aws_region                = "eu-central-1"
+  tailscale_magicdns_domain = "test.ts.net"
+  eso_aws_access_key_id     = "AKIAEXAMPLEKEYID"
+  eso_aws_secret_access_key = "mock-secret-access-key"
 }
 
 run "fresh_credentials" {
@@ -51,7 +50,6 @@ run "fresh_credentials" {
     condition = (
       kubernetes_secret_v1.aws_ssm_auth.metadata[0].namespace == "external-secrets" &&
       kubernetes_secret_v1.aws_ssm_auth.data_wo_revision == 1 &&
-      alltrue([for secret in kubernetes_secret_v1.bitwarden_auth : secret.data_wo_revision == 1]) &&
       output.argocd_url == "https://argocd.test.ts.net" &&
       output.pocket_id.url == "https://${local.pocket_host}" &&
       output.pocket_id.api_key_parameter_name == "/kurza-infrastructure/identity/pocket-id-provisioning-api-key" &&
@@ -67,19 +65,14 @@ run "fresh_credentials" {
 run "rotate_credentials" {
   command = apply
   variables {
-    eso_aws_access_key_id                    = "AKIAEXAMPLEKEYID2"
-    eso_aws_secret_access_key                = "mock-rotated-secret-access-key"
-    eso_aws_credentials_revision             = 2
-    bitwarden_operator_access_token          = "local-rotated-token"
-    bitwarden_operator_access_token_revision = 2
+    eso_aws_access_key_id        = "AKIAEXAMPLEKEYID2"
+    eso_aws_secret_access_key    = "mock-rotated-secret-access-key"
+    eso_aws_credentials_revision = 2
   }
 
   assert {
-    condition = (
-      kubernetes_secret_v1.aws_ssm_auth.data_wo_revision == 2 &&
-      alltrue([for secret in kubernetes_secret_v1.bitwarden_auth : secret.data_wo_revision == 2])
-    )
-    error_message = "Bumping revisions must rotate ESO credentials and temporary BWS auth Secrets."
+    condition     = kubernetes_secret_v1.aws_ssm_auth.data_wo_revision == 2
+    error_message = "Bumping eso_aws_credentials_revision must rotate ESO credentials Secret."
   }
 }
 

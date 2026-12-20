@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 from pocket import (
     MaintenanceError as BackupError, DEFAULT_REPOSITORY, maintenance,
-    ARGOCD_NAMESPACE, ARGOCD_OIDC_SECRET_NAME, BITWARDEN_SECRET_NAME,
+    ARGOCD_NAMESPACE, ARGOCD_OIDC_SECRET_NAME, EXTERNAL_SECRET_NAME,
     DEFAULT_HELPER_IMAGE, DEFAULT_REQUEST_TIMEOUT, DEFAULT_ROLLOUT_TIMEOUT,
     DEPLOYMENT, FORMAT_VERSION, K8S_SECRET_NAME, NAMESPACE, PVC_NAME, SQLITE_HEADER as SQLITE_HEADER,
     Kubectl, banner, check_identity_state, helper_pod_manifest, inspect_sqlite_databases,
@@ -143,20 +143,19 @@ def collect_cluster_metadata_and_secrets(k: Kubectl) -> tuple[dict[str, Any], di
         raise BackupError(f"PVC {NAMESPACE}/{PVC_NAME} not found.")
     pvc_uid = pvc["metadata"]["uid"]
 
-    bw_secret = k.json("-n", NAMESPACE, "get", "bitwardensecret", BITWARDEN_SECRET_NAME, allow_not_found=True)
-    bw_refs: dict[str, str | None] = {
-        "organization_id": None,
-        "encryption_key_secret_id": None,
-        "api_key_secret_id": None,
+    ext_secret = k.json("-n", NAMESPACE, "get", "externalsecret", EXTERNAL_SECRET_NAME, allow_not_found=True)
+    ssm_refs: dict[str, str | None] = {
+        "encryption_key_parameter_name": None,
+        "api_key_parameter_name": None,
     }
-    if bw_secret:
-        spec = bw_secret.get("spec", {})
-        bw_refs["organization_id"] = spec.get("organizationId")
-        for mapping in spec.get("map", []):
-            if mapping.get("secretKeyName") == "encryption-key":
-                bw_refs["encryption_key_secret_id"] = mapping.get("bwSecretId")
-            elif mapping.get("secretKeyName") == "api-key":
-                bw_refs["api_key_secret_id"] = mapping.get("bwSecretId")
+    if ext_secret:
+        for mapping in ext_secret.get("spec", {}).get("data", []):
+            key_name = mapping.get("secretKey")
+            param = (mapping.get("remoteRef") or {}).get("key")
+            if key_name == "encryption-key":
+                ssm_refs["encryption_key_parameter_name"] = param
+            elif key_name == "api-key":
+                ssm_refs["api_key_parameter_name"] = param
 
     pocket_secret = k.json("-n", NAMESPACE, "get", "secret", K8S_SECRET_NAME)
     if not pocket_secret:
@@ -181,7 +180,7 @@ def collect_cluster_metadata_and_secrets(k: Kubectl) -> tuple[dict[str, Any], di
         "namespace": NAMESPACE,
         "pvc_name": PVC_NAME,
         "pvc_uid": pvc_uid,
-        "bitwarden_refs": bw_refs,
+        "ssm_refs": ssm_refs,
     }
     secret_payload = {
         "encryption_key": encryption_key,

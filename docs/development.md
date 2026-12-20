@@ -50,11 +50,11 @@ For planning or import, also set `BW_ACCESS_TOKEN` and `BW_ORGANIZATION_ID`. Use
 
 ### Cluster
 
-Set `TF_VAR_bitwarden_secret_ids` to the [setup JSON](setup.md), `TF_VAR_tailscale_magicdns_domain` and `TF_VAR_tailscale_auth_key`. Use a fresh key for a durable `tag:kurza-cluster` node. Revoke it after the run, including failures.
+Set `TF_VAR_tailscale_magicdns_domain` and `TF_VAR_tailscale_auth_key` (with AWS credentials able to read `/kurza-infrastructure/provisioning/*`). Use a fresh key for a durable `tag:kurza-cluster` node. Revoke it after the run, including failures.
 
 ### Bootstrap
 
-Set `TF_VAR_state_bucket`, `TF_VAR_aws_region`, `TF_VAR_tailscale_magicdns_domain`, `TF_VAR_bitwarden_organization_id`, `TF_VAR_bitwarden_identity_project_id`, `TF_VAR_bitwarden_operator_access_token` and its `TF_VAR_bitwarden_operator_access_token_revision`. Supply the ephemeral token at plan and apply, including destroy. Cluster state must be readable.
+Set `TF_VAR_state_bucket`, `TF_VAR_aws_region`, `TF_VAR_tailscale_magicdns_domain`, `TF_VAR_eso_aws_access_key_id`, `TF_VAR_eso_aws_secret_access_key` and `TF_VAR_eso_aws_credentials_revision`. Supply the ephemeral credentials at plan and apply, including destroy. Cluster state must be readable.
 
 ### Identity
 

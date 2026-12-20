@@ -86,48 +86,38 @@ Merge these entries into the existing policy. Replace `you@example.com` with the
 
 Run the [policy tests](https://tailscale.com/docs/reference/syntax/policy-file#tests) on the complete policy. Deny assertions cannot revoke broader grants. Stop if unauthorized sources have access.
 
-## 3. Prepare Cloudflare and Bitwarden
+## 3. Prepare Cloudflare and AWS SSM Parameter Store
 
 Use [Full (strict)](https://developers.cloudflare.com/ssl/origin-configuration/ssl-modes/full-strict/), Universal SSL and proxied DNS. Keep interactive challenges and Rocket Loader off the login endpoints.
 
-| Store in Bitwarden Secrets Manager | Reference |
-| --- | --- |
-| Hetzner read/write token, SSH public key and matching unencrypted private key for provisioning | `BWS_SECRET_IDS` below |
-| Dedicated Pocket ID token with Zone Read and Zone WAF Edit for the login zone | `cf_waf_token` below |
-| Two DNS tokens with Zone Read and DNS Edit for their respective zones | [Ingress values](../argocd/charts/public-ingress/values.yaml) |
-| Separate Tailscale operator client ID and secret | [Operator values](../argocd/charts/tailscale-operator/values.yaml) |
+Store manually managed secrets as `SecureString` (`Standard` tier, `$0/mo`, ≤ 4,096 bytes each) under `/kurza-infrastructure/` in `eu-central-1`. Generated identity parameters are created by `02-bootstrap` and `03-identity`; see [security.md](security.md#aws-ssm-parameter-store-and-eso-access).
 
-Create an identity project for generated secrets. Check the [machine account permissions](security.md#bitwarden-access) and verify that the chart references identify the intended records. The branch expects Bitwarden US.
+| SSM Parameter | Contents |
+| --- | --- |
+| `/kurza-infrastructure/provisioning/hcloud-token` | Hetzner read/write token |
+| `/kurza-infrastructure/provisioning/cf-waf-token` | Pocket ID Cloudflare token (Zone Read + Zone WAF Edit) |
+| `/kurza-infrastructure/provisioning/ssh-public-key` | Provisioning SSH public key |
+| `/kurza-infrastructure/provisioning/ssh-private-key` | Matching unencrypted SSH private key |
+| `/kurza-infrastructure/networking/cloudflare-external-dns-token` | DNS token for `kurza.nl` / `dylannas.nl` |
+| `/kurza-infrastructure/networking/cloudflare-external-dns-melanie-token` | DNS token for `melanievandegraaf.nl` |
+| `/kurza-infrastructure/networking/tailscale-operator-client-id` | Tailscale operator OAuth client ID |
+| `/kurza-infrastructure/networking/tailscale-operator-client-secret` | Tailscale operator OAuth client secret |
 
 ## 4. Set GitHub Actions inputs
 
 | Repository secrets | Value |
 | --- | --- |
-| `BWS_ACCESS_TOKEN` | Provisioning machine account token |
-| `BWS_OPERATOR_ACCESS_TOKEN` | Shared in-cluster reader token |
+| `ESO_AWS_ACCESS_KEY_ID`, `ESO_AWS_SECRET_ACCESS_KEY` | Access key pair for `kurza-infrastructure-eso-reader` (created out-of-band via `scripts/rotate-secret.py eso-key`) |
 | `POCKET_OPERATOR_IP` | Dedicated public operator IPs, one per line. Include IPv4 and IPv6 if used. No CIDRs. |
 
 | Repository variables | Value |
 | --- | --- |
 | `TF_STATE_BUCKET`, `BACKUP_BUCKET`, `AWS_REGION`, `AWS_IAM_ROLE` | State bucket, backup bucket, region and role ARN |
 | `POCKET_BACKUP_AGE_RECIPIENT` | Offline `age` public key (`age1...` / `age1pq1...`) for automated backups |
-| `BWS_ORGANIZATION_ID`, `BWS_IDENTITY_PROJECT_ID` | Organization and identity project UUIDs |
-| `BWS_OPERATOR_ACCESS_TOKEN_REVISION` | Positive integer, initially `1`. Increment on rotation. |
+| `ESO_AWS_CREDENTIALS_REVISION` | Positive integer, initially `1`. Increment on rotation (handled by `scripts/rotate-secret.py eso-key`). |
 | `TS_MAGICDNS_DOMAIN` | Tailnet suffix ending in `.ts.net` |
 | `TS_CLIENT_ID`, `TS_AUDIENCE` | Runner federation |
 | `TS_NODE_CLIENT_ID`, `TS_NODE_AUDIENCE` | Node federation |
-| `BWS_SECRET_IDS` | JSON object with record UUIDs as shown below |
-
-```json
-{
-  "hcloud_token": "HETZNER_TOKEN_SECRET_UUID",
-  "cf_waf_token": "CLOUDFLARE_WAF_TOKEN_SECRET_UUID",
-  "ssh_public_key": "PUBLIC_KEY_SECRET_UUID",
-  "ssh_private_key": "PRIVATE_KEY_SECRET_UUID"
-}
-```
-
-Leave `BWS_API_URL` and `BWS_IDENTITY_API_URL` unset for US defaults. Changing those variables alone leaves [the operator](../argocd/root/templates/bitwarden-operator.yaml) on US endpoints. [Manifest validation](../tests/check_manifests.py) also expects US values.
 
 ## 5. Check readiness
 

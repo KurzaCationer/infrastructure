@@ -91,7 +91,7 @@ def zone_id(host):
                 raise RuntimeError("Unexpected or inactive Cloudflare zone")
             return zone["id"]
         host = host.split(".", 1)[1]
-    raise RuntimeError("No matching Cloudflare zone visible to the Bitwarden WAF token")
+    raise RuntimeError("No matching Cloudflare zone visible to the SSM WAF token")
 
 
 def api(method, path, body=None):

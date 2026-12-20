@@ -45,7 +45,6 @@ jobs:
       TF_VAR_aws_region: ${{ vars.AWS_REGION }}
       TF_VAR_tailscale_magicdns_domain: ${{ vars.TS_MAGICDNS_DOMAIN }}
       TF_VAR_eso_aws_credentials_revision: ${{ vars.ESO_AWS_CREDENTIALS_REVISION || '1' }}
-      TF_VAR_bitwarden_operator_access_token_revision: ${{ vars.BWS_OPERATOR_ACCESS_TOKEN_REVISION || '1' }}
     outputs:
       revision: ${{ steps.source.outputs.commit }}
     steps:
@@ -173,7 +172,6 @@ jobs:
         env:
           TF_VAR_eso_aws_access_key_id: ${{ secrets.ESO_AWS_ACCESS_KEY_ID }}
           TF_VAR_eso_aws_secret_access_key: ${{ secrets.ESO_AWS_SECRET_ACCESS_KEY }}
-          TF_VAR_bitwarden_operator_access_token: ${{ secrets.BWS_OPERATOR_ACCESS_TOKEN }}
         run: python3 .github/scripts/terraform_apply.py apply bootstrap
       - uses: ./.github/actions/aws
         if: *deploy

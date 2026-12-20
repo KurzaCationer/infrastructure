@@ -50,7 +50,7 @@ def make_cluster_state(kubeconfig=VALID_KUBECONFIG):
     }).encode("utf-8")
 
 
-def make_generic_state(resource_type="bitwarden-secrets_secret", name="pocket_id_encryption"):
+def make_generic_state(resource_type="aws_ssm_parameter", name="pocket_id_encryption"):
     return json.dumps({
         "version": 4,
         "terraform_version": "1.17.3",
@@ -258,7 +258,7 @@ class DrResetTests(unittest.TestCase):
 
             summary = summary_file.read_text(encoding="utf-8")
             self.assertIn(prefix, summary)
-            self.assertIn("Bitwarden Secrets Manager", summary)
+            self.assertIn("AWS SSM Parameter Store", summary)
             self.assertIn("Tailscale", summary)
             self.assertIn("Cloudflare", summary)
             self.assertIn("Hetzner", summary)

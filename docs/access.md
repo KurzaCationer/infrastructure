@@ -47,7 +47,7 @@ host=$(terraform -chdir=terraform/layers/01-cluster output -raw control_plane_ho
 tailscale ssh "root@$host"
 ```
 
-Complete the [operator check](setup.md#cluster-access-policy) if prompted. Leave the provisioning key in Bitwarden.
+Complete the [operator check](setup.md#cluster-access-policy) if prompted. Leave the provisioning key in AWS SSM Parameter Store.
 
 ### Rebuild verification
 
