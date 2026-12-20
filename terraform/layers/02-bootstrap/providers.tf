@@ -1,3 +1,7 @@
+provider "aws" {
+  region = var.aws_region
+}
+
 provider "kubernetes" {
   host                   = local.cluster.server
   cluster_ca_certificate = base64decode(local.cluster["certificate-authority-data"])
@@ -13,5 +17,3 @@ provider "helm" {
     client_key             = base64decode(local.user["client-key-data"])
   }
 }
-
-provider "bitwarden-secrets" {}

@@ -1,7 +1,7 @@
 # The names here also select the external-dns namespace.
 accounts:
   external-dns:
-    tokenId: f0a7865e-a717-42bc-8de6-b4e8013df09c
+    parameterName: /kurza-infrastructure/networking/cloudflare-external-dns-token
     tokenKey: api-token
     namespaceLabel: infrastructure.kurza.nl/public-ingress
     zones:
@@ -12,7 +12,7 @@ accounts:
         apex: dylannas-nl-root-https
         wildcard: dylannas-nl-https
   external-dns-melanie:
-    tokenId: 818f61ea-7569-4362-ac93-b4fb0170c0df
+    parameterName: /kurza-infrastructure/networking/cloudflare-external-dns-melanie-token
     tokenKey: api-token-melanie
     namespaceLabel: infrastructure.melanievandegraaf.nl/public-ingress
     zones:

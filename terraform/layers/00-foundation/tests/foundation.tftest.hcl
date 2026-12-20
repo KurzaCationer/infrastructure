@@ -5,108 +5,15 @@ mock_provider "aws" {
       arn  = "arn:aws:iam::154009488279:role/kurza-infrastructure-github-actions-role"
     }
   }
-}
-
-# Temporary override_resource blocks while imports.tf is present.
-# Remove alongside imports.tf in PR 2 after local import completes.
-override_resource {
-  target = aws_s3_bucket.backups
-  values = {
-    id     = "kurza-infrastructure-backups"
-    bucket = "kurza-infrastructure-backups"
-    arn    = "arn:aws:s3:::kurza-infrastructure-backups"
-  }
-}
-
-override_resource {
-  target = aws_s3_bucket_versioning.backups
-  values = {
-    id = "kurza-infrastructure-backups"
-  }
-}
-
-override_resource {
-  target = aws_s3_bucket_server_side_encryption_configuration.backups
-  values = {
-    id = "kurza-infrastructure-backups"
-  }
-}
-
-override_resource {
-  target = aws_s3_bucket_public_access_block.backups
-  values = {
-    id = "kurza-infrastructure-backups"
-  }
-}
-
-override_resource {
-  target = aws_s3_bucket_ownership_controls.backups
-  values = {
-    id = "kurza-infrastructure-backups"
-  }
-}
-
-override_resource {
-  target = aws_s3_bucket_lifecycle_configuration.backups
-  values = {
-    id = "kurza-infrastructure-backups"
-  }
-}
-
-override_resource {
-  target = aws_s3_bucket.state
-  values = {
-    id     = "kurza-infrastructure-tf-state"
-    bucket = "kurza-infrastructure-tf-state"
-    arn    = "arn:aws:s3:::kurza-infrastructure-tf-state"
-  }
-}
-
-override_resource {
-  target = aws_s3_bucket_versioning.state
-  values = {
-    id = "kurza-infrastructure-tf-state"
-  }
-}
-
-override_resource {
-  target = aws_s3_bucket_server_side_encryption_configuration.state
-  values = {
-    id = "kurza-infrastructure-tf-state"
-  }
-}
-
-override_resource {
-  target = aws_s3_bucket_public_access_block.state
-  values = {
-    id = "kurza-infrastructure-tf-state"
-  }
-}
-
-override_resource {
-  target = aws_s3_bucket_ownership_controls.state
-  values = {
-    id = "kurza-infrastructure-tf-state"
-  }
-}
-
-override_resource {
-  target = aws_iam_policy.backup_access
-  values = {
-    id  = "arn:aws:iam::154009488279:policy/kurza-infrastructure-backup-access"
-    arn = "arn:aws:iam::154009488279:policy/kurza-infrastructure-backup-access"
-  }
-}
-
-override_resource {
-  target = aws_iam_role_policy_attachment.github_actions_backup
-  values = {
-    id = "kurza-infrastructure-github-actions-role/arn:aws:iam::154009488279:policy/kurza-infrastructure-backup-access"
+  mock_resource "aws_iam_policy" {
+    defaults = {
+      arn = "arn:aws:iam::154009488279:policy/mock-policy"
+    }
   }
 }
 
 run "foundation_buckets_and_iam_policies" {
-  command = plan
+  command = apply
 
   assert {
     condition     = aws_s3_bucket_versioning.backups.versioning_configuration[0].status == "Enabled"

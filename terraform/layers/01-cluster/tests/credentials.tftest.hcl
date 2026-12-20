@@ -1,5 +1,5 @@
-mock_provider "bitwarden-secrets" {
-  mock_data "bitwarden-secrets_secret" {
+mock_provider "aws" {
+  mock_data "aws_ssm_parameter" {
     defaults = {
       value = "mock-secret-value"
     }
@@ -22,12 +22,6 @@ override_module {
 variables {
   tailscale_auth_key        = "test-enrollment-key"
   tailscale_magicdns_domain = "test-tailnet.ts.net"
-  bitwarden_secret_ids = {
-    hcloud_token    = "01234567-89ab-cdef-ABCD-000000000001"
-    ssh_public_key  = "00000000-0000-0000-0000-000000000002"
-    ssh_private_key = "00000000-0000-0000-0000-000000000003"
-    cf_waf_token    = "validated-by-the-workflow"
-  }
 }
 
 run "valid_inputs" {
@@ -82,28 +76,16 @@ run "x86_server_architecture" {
   }
 }
 
-run "malformed_token_id" {
+run "invalid_parameter_prefix" {
   command = plan
-  variables { bitwarden_secret_ids = merge(var.bitwarden_secret_ids, { hcloud_token = "invalid" }) }
-  expect_failures = [var.bitwarden_secret_ids]
+  variables { parameter_prefix = "no-leading-slash" }
+  expect_failures = [var.parameter_prefix]
 }
 
-run "empty_public_key_id" {
+run "empty_aws_region" {
   command = plan
-  variables { bitwarden_secret_ids = merge(var.bitwarden_secret_ids, { ssh_public_key = "" }) }
-  expect_failures = [var.bitwarden_secret_ids]
-}
-
-run "null_private_key_id" {
-  command = plan
-  variables { bitwarden_secret_ids = merge(var.bitwarden_secret_ids, { ssh_private_key = null }) }
-  expect_failures = [var.bitwarden_secret_ids]
-}
-
-run "null_credentials" {
-  command = plan
-  variables { bitwarden_secret_ids = null }
-  expect_failures = [var.bitwarden_secret_ids]
+  variables { aws_region = "   " }
+  expect_failures = [var.aws_region]
 }
 
 run "empty_auth_key" {

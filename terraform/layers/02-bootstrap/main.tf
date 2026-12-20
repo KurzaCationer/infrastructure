@@ -28,6 +28,8 @@ resource "helm_release" "argocd" {
   depends_on = [
     kubernetes_namespace_v1.platform,
     kubernetes_namespace_v1.pocket_id,
+    kubernetes_namespace_v1.external_secrets,
+    kubernetes_secret_v1.aws_ssm_auth,
     kubernetes_secret_v1.bitwarden_auth,
   ]
 
@@ -67,11 +69,10 @@ resource "helm_release" "argocd_root" {
           path           = "argocd/root"
           helm = {
             valuesObject = {
-              organizationId        = var.bitwarden_organization_id
-              publicIPv4            = data.terraform_remote_state.cluster.outputs.public_ingress_ipv4
-              encryptionKeySecretId = bitwarden-secrets_secret.pocket_id_encryption.id
-              apiKeySecretId        = bitwarden-secrets_secret.pocket_id_api.id
-              argocdUrl             = local.argocd_url
+              publicIPv4                 = data.terraform_remote_state.cluster.outputs.public_ingress_ipv4
+              encryptionKeyParameterName = aws_ssm_parameter.pocket_id_encryption.name
+              apiKeyParameterName        = aws_ssm_parameter.pocket_id_api.name
+              argocdUrl                  = local.argocd_url
             }
           }
         }
@@ -103,6 +104,8 @@ resource "helm_release" "argocd_root" {
   depends_on = [
     kubernetes_namespace_v1.platform,
     kubernetes_namespace_v1.pocket_id,
+    kubernetes_namespace_v1.external_secrets,
+    kubernetes_secret_v1.aws_ssm_auth,
     kubernetes_secret_v1.bitwarden_auth,
   ]
 }

@@ -1,11 +1,14 @@
-data "bitwarden-secrets_secret" "hcloud_token" {
-  id = var.bitwarden_secret_ids.hcloud_token
+data "aws_ssm_parameter" "hcloud_token" {
+  name            = "${var.parameter_prefix}/provisioning/hcloud-token"
+  with_decryption = true
 }
 
-data "bitwarden-secrets_secret" "ssh_public_key" {
-  id = var.bitwarden_secret_ids.ssh_public_key
+data "aws_ssm_parameter" "ssh_public_key" {
+  name            = "${var.parameter_prefix}/provisioning/ssh-public-key"
+  with_decryption = true
 }
 
-data "bitwarden-secrets_secret" "ssh_private_key" {
-  id = var.bitwarden_secret_ids.ssh_private_key
+data "aws_ssm_parameter" "ssh_private_key" {
+  name            = "${var.parameter_prefix}/provisioning/ssh-private-key"
+  with_decryption = true
 }

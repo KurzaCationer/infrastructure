@@ -26,7 +26,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("schedule", workflow("check-pocket-id-backup")["on"])
         self.assertEqual(workflow("validate")["permissions"], {"contents": "read"})
 
-    def test_build_only_follows_preflight_and_has_no_oidc(self):
+    def test_build_only_follows_preflight_and_uses_ssm_oidc(self):
         data = workflow("deploy")
         self.assertEqual(data["on"]["push"]["branches"], ["main"])
         jobs = data["jobs"]
@@ -34,9 +34,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(jobs["check_image"]["steps"][-1]["uses"], "./.github/actions/prepare")
         image = jobs["image"]
         self.assertEqual(image["needs"], "check_image")
-        self.assertEqual(image["permissions"], {"contents": "read"})
-        self.assertNotIn("actions/aws", str(image))
+        self.assertEqual(image["permissions"], {"contents": "read", "id-token": "write"})
+        self.assertIn("./.github/actions/aws", str(image))
         self.assertNotIn("actions/prepare", str(image))
+        self.assertIn("ssm get-parameter", str(image))
         self.assertIn("needs.check_image.outputs.revision", image["steps"][0]["with"]["ref"])
         self.assertIn("needs.image.result == 'success'", jobs["deploy"]["if"])
         self.assertIn("!inputs.rebuild_image", jobs["deploy"]["if"])

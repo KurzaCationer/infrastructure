@@ -1,0 +1,5 @@
+apiVersion: v2
+name: external-secrets-store
+description: ClusterSecretStore for AWS SSM Parameter Store scoped to platform namespaces
+type: application
+version: 0.1.0

@@ -1,5 +1,7 @@
-provider "bitwarden-secrets" {}
+provider "aws" {
+  region = var.aws_region
+}
 
 provider "hcloud" {
-  token = data.bitwarden-secrets_secret.hcloud_token.value
+  token = data.aws_ssm_parameter.hcloud_token.value
 }

@@ -9,9 +9,11 @@ mock_provider "pocketid" {
     }
   }
 }
-mock_provider "bitwarden-secrets" {
-  mock_resource "bitwarden-secrets_secret" {
-    defaults = { id = "00000000-0000-0000-0000-000000000011" }
+mock_provider "aws" {
+  mock_data "aws_ssm_parameter" {
+    defaults = {
+      value = "mock-provisioning-api-key"
+    }
   }
 }
 mock_provider "kubernetes" {}
@@ -40,9 +42,9 @@ override_data {
     outputs = {
       argocd_url = "https://argocd.test.ts.net"
       pocket_id = {
-        url               = "https://auth.kurza.nl"
-        api_key_secret_id = "00000000-0000-0000-0000-000000000005"
-        project_id        = "00000000-0000-0000-0000-000000000006"
+        url                           = "https://auth.kurza.nl"
+        api_key_parameter_name        = "/kurza-infrastructure/identity/pocket-id-provisioning-api-key"
+        encryption_key_parameter_name = "/kurza-infrastructure/identity/pocket-id-encryption-key"
       }
     }
   }
@@ -71,11 +73,14 @@ run "provision_sso" {
 
   assert {
     condition = (
-      bitwarden-secrets_secret.argocd_client.value == pocketid_client.argocd.client_secret &&
-      kubernetes_secret_v1.argocd_oidc.data["client-secret"] == bitwarden-secrets_secret.argocd_client.value &&
+      aws_ssm_parameter.argocd_client.type == "SecureString" &&
+      aws_ssm_parameter.argocd_client.tier == "Standard" &&
+      aws_ssm_parameter.argocd_client.overwrite == true &&
+      aws_ssm_parameter.argocd_client.value == pocketid_client.argocd.client_secret &&
+      kubernetes_secret_v1.argocd_oidc.data["client-secret"] == aws_ssm_parameter.argocd_client.value &&
       kubernetes_secret_v1.argocd_oidc.metadata[0].labels["app.kubernetes.io/part-of"] == "argocd"
     )
-    error_message = "The generated client secret must reach Bitwarden and the labelled Argo CD Secret without manual inputs."
+    error_message = "The generated client secret must reach SSM Standard tier and the labelled Argo CD Secret without manual inputs."
   }
 
   assert {
@@ -100,7 +105,7 @@ run "repeat_plan" {
 
   assert {
     condition = (
-      bitwarden-secrets_secret.argocd_client.value == "mock-generated-client-secret" &&
+      aws_ssm_parameter.argocd_client.value == "mock-generated-client-secret" &&
       kubernetes_secret_v1.argocd_oidc.data["client-secret"] == "mock-generated-client-secret"
     )
     error_message = "A subsequent plan must reuse the client secret retained in state."
@@ -116,9 +121,9 @@ run "reject_non_https_urls" {
       outputs = {
         argocd_url = "http://argocd.test.ts.net"
         pocket_id = {
-          url               = "https://auth.kurza.nl"
-          api_key_secret_id = "00000000-0000-0000-0000-000000000005"
-          project_id        = "00000000-0000-0000-0000-000000000006"
+          url                           = "https://auth.kurza.nl"
+          api_key_parameter_name        = "/kurza-infrastructure/identity/pocket-id-provisioning-api-key"
+          encryption_key_parameter_name = "/kurza-infrastructure/identity/pocket-id-encryption-key"
         }
       }
     }

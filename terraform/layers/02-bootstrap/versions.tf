@@ -2,9 +2,9 @@ terraform {
   required_version = ">= 1.16.6, < 2.0"
 
   required_providers {
-    bitwarden-secrets = {
-      source  = "bitwarden/bitwarden-secrets"
-      version = "~> 1.0"
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 6.0"
     }
     helm = {
       source  = "hashicorp/helm"
@@ -13,6 +13,10 @@ terraform {
     kubernetes = {
       source  = "hashicorp/kubernetes"
       version = "~> 3.2"
+    }
+    random = {
+      source  = "hashicorp/random"
+      version = "~> 3.8"
     }
   }
 

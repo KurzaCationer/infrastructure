@@ -22,14 +22,20 @@ resource "pocketid_client" "argocd" {
   }
 }
 
-resource "bitwarden-secrets_secret" "argocd_client" {
-  key        = "argocd-pocket-id-client-secret"
-  project_id = local.pocket_id.project_id
-  value      = pocketid_client.argocd.client_secret
+resource "aws_ssm_parameter" "argocd_client" {
+  name      = "${var.parameter_prefix}/identity/argocd-pocket-id-client-secret"
+  type      = "SecureString"
+  tier      = "Standard"
+  value     = pocketid_client.argocd.client_secret
+  overwrite = true
+
+  lifecycle {
+    ignore_changes = [value]
+  }
 }
 
-# The value is already sensitive state in Pocket ID and Bitwarden resources.
-# Terraform owns this Secret; the operator does not reconcile it.
+# The value is already sensitive state in Pocket ID and SSM resources.
+# Terraform owns this Secret; External Secrets Operator does not reconcile it.
 resource "kubernetes_secret_v1" "argocd_oidc" {
   metadata {
     name      = "argocd-pocket-id"
@@ -37,7 +43,7 @@ resource "kubernetes_secret_v1" "argocd_oidc" {
     labels    = { "app.kubernetes.io/part-of" = "argocd" }
   }
   data = {
-    client-secret = bitwarden-secrets_secret.argocd_client.value
+    client-secret = aws_ssm_parameter.argocd_client.value
   }
 }
 

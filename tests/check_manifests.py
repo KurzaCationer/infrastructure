@@ -20,7 +20,10 @@ DNS = {
     "external-dns": ("api-token", "kurza-infrastructure"),
     "external-dns-melanie": ("api-token-melanie", "tenchi-infrastructure"),
 }
-POCKET_KEYS = {"encryption-key": str(UUID(int=4)), "api-key": str(UUID(int=5))}
+POCKET_KEYS = {
+    "encryption-key": "/kurza-infrastructure/identity/pocket-id-encryption-key",
+    "api-key": "/kurza-infrastructure/identity/pocket-id-provisioning-api-key",
+}
 
 
 def require(condition, message):
@@ -133,14 +136,14 @@ def children(objects, name):
 
 
 def mappings(resources, namespace, name):
-    obj, = [r for r in resources if r["kind"] == "BitwardenSecret"
-            and r["metadata"]["namespace"] == namespace and r["spec"]["secretName"] == name]
+    obj, = [r for r in resources if r["kind"] == "ExternalSecret"
+            and r["metadata"]["namespace"] == namespace and r["spec"]["target"]["name"] == name]
     spec = obj["spec"]
-    require(spec["organizationId"] == ORGANIZATION and spec["onlyMappedSecrets"] is True
-            and spec["authToken"] == {"secretName": "bitwarden-auth", "secretKey": "token"},
-            f"Unexpected Bitwarden access for {namespace}")
-    result = {item["secretKeyName"]: item["bwSecretId"] for item in spec["map"]}
-    require(len(result) == len(spec["map"]), "Duplicate key")
+    require(spec["secretStoreRef"] == {"name": "aws-ssm", "kind": "ClusterSecretStore"}
+            and spec["target"]["creationPolicy"] == "Owner",
+            f"Unexpected ExternalSecret store/policy for {namespace}/{name}")
+    result = {item["secretKey"]: item["remoteRef"]["key"] for item in spec["data"]}
+    require(len(result) == len(spec["data"]), "Duplicate key")
     return result
 
 
@@ -151,17 +154,19 @@ def check_ingress(resources):
     require(listeners["melanievandegraaf-nl-https"]["hostname"] == "melanievandegraaf.nl",
             "The external portfolio names the apex listener")
     require(listeners["kurza-nl-https"]["hostname"] == "*.kurza.nl", "Identity listener missing")
-    ids = set()
+    params = set()
     for controller, (key, _) in DNS.items():
         token = mappings(resources, controller, "cloudflare-api-token")
-        ids.add(UUID(token[key]))
+        require(token[key].startswith("/kurza-infrastructure/networking/"),
+                f"DNS parameter {token[key]} must live under /kurza-infrastructure/networking/")
+        params.add(token[key])
         require(token == mappings(resources, "cert-manager", f"cloudflare-{controller}")
                 and list(token) == [key], f"Incorrect {controller} credentials")
         for ns, sec_name in ((controller, "cloudflare-api-token"), ("cert-manager", f"cloudflare-{controller}")):
-            bw, = [r for r in resources if r["kind"] == "BitwardenSecret"
-                   and r["metadata"]["namespace"] == ns and r["spec"]["secretName"] == sec_name]
-            require(bw["metadata"].get("annotations", {}).get("argocd.argoproj.io/sync-wave") == "-1",
-                    f"BitwardenSecret {ns}/{sec_name} must sync in wave -1 before Certificates")
+            es, = [r for r in resources if r["kind"] == "ExternalSecret"
+                   and r["metadata"]["namespace"] == ns and r["spec"]["target"]["name"] == sec_name]
+            require(es["metadata"].get("annotations", {}).get("argocd.argoproj.io/sync-wave") == "-1",
+                    f"ExternalSecret {ns}/{sec_name} must sync in wave -1 before Certificates")
         issuer = one(resources, "ClusterIssuer", f"letsencrypt-{controller}")
         solver, = issuer["spec"]["acme"]["solvers"]
         require(solver["dns01"]["cloudflare"]["apiTokenSecretRef"] ==
@@ -174,7 +179,7 @@ def check_ingress(resources):
                 listener, = [item for item in listeners.values() if item.get("hostname") == host]
                 require(listener["tls"]["certificateRefs"][0]["name"] == cert["secretName"],
                         "Incorrect TLS secret")
-    require(len(ids) == 2, "Cloudflare accounts require distinct credentials")
+    require(len(params) == 2, "Cloudflare accounts require distinct credentials")
 
 
 def check_dns(resources, name):
@@ -307,19 +312,42 @@ def check_bitwarden_operator(apps, bw_chart):
     require(bool(bw_chart), "Bitwarden operator chart must render Kubernetes resources")
 
 
+def check_external_secrets(apps, eso_chart, eso_store):
+    app = one(apps, "Application", "external-secrets")
+    require("resources-finalizer.argocd.argoproj.io" not in app["metadata"].get("finalizers", []),
+            "External Secrets operator Application must not have a resources finalizer")
+    require(app["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"] == "-2",
+            "External Secrets operator must sync in wave -2 before ClusterSecretStore")
+    require(bool(eso_chart), "External Secrets operator chart must render Kubernetes resources")
+    store_app = one(apps, "Application", "external-secrets-store")
+    require(store_app["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"] == "-1",
+            "External Secrets store Application must sync in wave -1")
+    store = one(eso_store, "ClusterSecretStore", "aws-ssm")
+    aws_cfg = store["spec"]["provider"]["aws"]
+    require(aws_cfg["service"] == "ParameterStore" and aws_cfg["region"] == "eu-central-1",
+            "ClusterSecretStore must target AWS SSM ParameterStore in eu-central-1")
+    require(aws_cfg["auth"]["secretRef"]["accessKeyIDSecretRef"]["namespace"] == "external-secrets"
+            and aws_cfg["auth"]["secretRef"]["secretAccessKeySecretRef"]["namespace"] == "external-secrets",
+            "ClusterSecretStore auth secret must live in external-secrets namespace")
+    allowed = set(store["spec"]["conditions"][0]["namespaces"])
+    require(allowed == {"tailscale", "external-dns", "external-dns-melanie", "pocket-id", "cert-manager"},
+            "ClusterSecretStore must allowlist only the 5 platform namespaces")
+
+
 def check_tailscale_operator(apps, ts_chart, ts_platform):
     app = one(apps, "Application", "tailscale-operator")
     require("resources-finalizer.argocd.argoproj.io" not in app["metadata"].get("finalizers", []),
             "Tailscale operator Application must not have a resources finalizer")
     require(bool(app["spec"]["syncPolicy"].get("retry")),
-            "Tailscale operator Application must configure sync retries for BitwardenSecret CRD startup")
+            "Tailscale operator Application must configure sync retries for ExternalSecret CRD startup")
     one(ts_chart, "Deployment", "operator")
-    oauth_secret = one(ts_platform, "BitwardenSecret", "tailscale-operator-oauth")
+    oauth_secret = one(ts_platform, "ExternalSecret", "tailscale-operator-oauth")
     require(oauth_secret["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"] == "-1",
-            "Tailscale OAuth BitwardenSecret must sync before the operator starts")
+            "Tailscale OAuth ExternalSecret must sync before the operator starts")
     oauth = mappings(ts_platform, "tailscale", "operator-oauth")
-    require(set(oauth) == {"client_id", "client_secret"} and len({UUID(v) for v in oauth.values()}) == 2,
-            "Tailscale OAuth requires two distinct Bitwarden secret UUIDs")
+    require(set(oauth) == {"client_id", "client_secret"} and len(set(oauth.values())) == 2
+            and all(v.startswith("/kurza-infrastructure/networking/") for v in oauth.values()),
+            "Tailscale OAuth requires two distinct SSM parameters under /kurza-infrastructure/networking/")
     proxy_group = one(ts_platform, "ProxyGroup", "argocd-ingress")
     require(proxy_group["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"] == "1"
             and proxy_group["spec"]["tags"] == ["tag:kurza-k8s-proxy"],
@@ -376,8 +404,10 @@ def main():
         require(listener["port"] == {"HTTP": 8000, "HTTPS": 8443}[listener["protocol"]],
                 "Gateway listener must match the Traefik entrypoint")
     ts_platform = children(apps, "tailscale-operator")
+    eso_store = children(apps, "external-secrets-store")
     rendered = render_charts(apps)
     check_bitwarden_operator(apps, rendered["bitwarden-operator"])
+    check_external_secrets(apps, rendered["external-secrets"], eso_store)
     check_tailscale_operator(apps, rendered["tailscale-operator"], ts_platform)
     check_traefik(rendered["traefik"])
     check_argocd_self_managed(apps, rendered["argocd"], outputs["argocd_url"]["value"])

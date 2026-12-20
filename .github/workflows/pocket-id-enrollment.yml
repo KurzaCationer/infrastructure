@@ -35,10 +35,6 @@ jobs:
       AWS_IAM_ROLE: ${{ vars.AWS_IAM_ROLE }}
       TF_VAR_state_bucket: ${{ vars.TF_STATE_BUCKET }}
       TF_VAR_aws_region: ${{ vars.AWS_REGION }}
-      TF_VAR_bitwarden_secret_ids: ${{ vars.BWS_SECRET_IDS }}
-      BW_ORGANIZATION_ID: ${{ vars.BWS_ORGANIZATION_ID }}
-      BW_API_URL: ${{ vars.BWS_API_URL || 'https://api.bitwarden.com' }}
-      BW_IDENTITY_API_URL: ${{ vars.BWS_IDENTITY_API_URL || 'https://identity.bitwarden.com' }}
       CLAIM_UID: ${{ inputs.claim_uid }}
       MODE: ${{ inputs.action }}
     steps:
@@ -61,12 +57,13 @@ jobs:
           python3 .github/scripts/pocket_waf.py pause
           python3 .github/scripts/lifecycle.py pause
           echo "Resume with Deploy using maintenance_run=$GITHUB_RUN_ID" >> "$GITHUB_STEP_SUMMARY"
+      - uses: ./.github/actions/aws
+        if: inputs.action != 'pause' && inputs.action != 'reconcile-identity'
       - uses: ./.github/actions/pocket
         if: inputs.action != 'pause' && inputs.action != 'reconcile-identity'
         with:
           mode: ${{ inputs.action }}
           claim: ${{ inputs.claim_uid }}
-          token: ${{ secrets.BWS_ACCESS_TOKEN }}
           operator_ip: ${{ secrets.POCKET_OPERATOR_IP }}
       - name: Verify public access
         id: verify
@@ -76,8 +73,6 @@ jobs:
         if: steps.verify.outputs.approved == 'true'
       - name: Provision SSO for the approved installation
         if: steps.verify.outputs.approved == 'true'
-        env:
-          BW_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
         run: python3 .github/scripts/terraform_apply.py apply identity
       - name: Warn when identity reconciliation failed after public release
         if: failure() && steps.verify.outputs.approved == 'true'
