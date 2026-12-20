@@ -1,0 +1,73 @@
+"""Offline unit tests for scripts/setup-rehearsal-foundation.py."""
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+import unittest
+
+
+SCRIPT_PATH = Path(__file__).resolve().parents[1] / "scripts" / "setup-rehearsal-foundation.py"
+SPEC = importlib.util.spec_from_file_location("setup_rehearsal_foundation", SCRIPT_PATH)
+assert SPEC and SPEC.loader
+MOD = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(MOD)
+
+
+class SetupRehearsalFoundationTests(unittest.TestCase):
+    def test_default_config_is_isolated_and_uses_standard_key(self):
+        cfg = MOD.build_foundation_config(
+            state_bucket="kurza-recovery-test-tf-state",
+            backup_bucket="kurza-recovery-test-backups",
+            account_id="154009488279",
+            github_actions_role_name="kurza-recovery-test-github-actions-role",
+            eso_reader_user_name="kurza-recovery-test-eso-reader",
+        )
+        self.assertEqual(cfg["parameter_prefix"], "/kurza-recovery-test")
+        self.assertEqual(cfg["state_bucket_name"], "kurza-recovery-test-tf-state")
+        self.assertEqual(MOD.FOUNDATION_DIR.name, "00-foundation")
+
+    def test_refuses_production_buckets_roles_users_and_prefixes(self):
+        with self.assertRaises(Exception):
+            MOD.build_foundation_config(
+                state_bucket="kurza-infrastructure-tf-state",
+                backup_bucket="kurza-recovery-test-backups",
+                account_id="154009488279",
+                github_actions_role_name="kurza-recovery-test-github-actions-role",
+                eso_reader_user_name="kurza-recovery-test-eso-reader",
+            )
+        with self.assertRaises((MOD.SetupError, MOD.ep.ProfileError)):
+            MOD.build_foundation_config(
+                state_bucket="kurza-recovery-test-tf-state",
+                backup_bucket="kurza-recovery-test-backups",
+                account_id="154009488279",
+                github_actions_role_name="kurza-infrastructure-github-actions-role",
+                eso_reader_user_name="kurza-recovery-test-eso-reader",
+            )
+        with self.assertRaises(MOD.SetupError):
+            MOD.build_foundation_config(
+                state_bucket="kurza-recovery-test-tf-state",
+                backup_bucket="kurza-recovery-test-backups",
+                account_id="154009488279",
+                github_actions_role_name="kurza-recovery-test-github-actions-role",
+                eso_reader_user_name="kurza-infrastructure-eso-reader",
+            )
+        with self.assertRaises(MOD.SetupError):
+            MOD.build_foundation_config(
+                state_bucket="kurza-recovery-test-tf-state",
+                backup_bucket="kurza-recovery-test-backups",
+                account_id="154009488279",
+                github_actions_role_name="kurza-recovery-test-github-actions-role",
+                eso_reader_user_name="kurza-recovery-test-eso-reader",
+                parameter_prefix="/kurza-infrastructure/sub",
+            )
+
+    def test_dry_run_exits_zero_and_mentions_only_foundation(self):
+        self.assertEqual(MOD.main([]), 0)
+        body = SCRIPT_PATH.read_text(encoding="utf-8").split('"""', 2)[2]
+        self.assertNotIn("01-cluster", body)
+        self.assertNotIn("02-bootstrap", body)
+        self.assertNotIn("03-identity", body)
+
+
+if __name__ == "__main__":
+    unittest.main()

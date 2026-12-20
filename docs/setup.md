@@ -105,19 +105,33 @@ Store manually managed secrets as `SecureString` (`Standard` tier, `$0/mo`, ≤ 
 
 ## 4. Set GitHub Actions inputs
 
-| Repository secrets | Value |
+Configure two GitHub Environments (`production` and `recovery-test`; see [ADR 0006](adr/0006-isolate-recovery-rehearsals.md)):
+
+- **`production`**: no required reviewers (so nightly backups and `main` pushes run unattended), deployment branches restricted to `main`.
+- **`recovery-test`**: require manual reviewer approval; keep deployment branches open to working/Graphite branches so PRs can be rehearsed before merge.
+
+> [!IMPORTANT]
+> Moving production workflows into `environment: production` changes their GitHub OIDC `sub` claim from `repo:KurzaCationer/infrastructure:ref:refs/heads/main` to `repo:KurzaCationer/infrastructure:environment:production`. Before merging the workflow PR, add the `:environment:production` subject alongside `:ref:refs/heads/main` on both the AWS IAM role trust policy and the Tailscale runner/node federations. After verifying a `production` run, remove the old `:ref:refs/heads/main` subject.
+
+| Environment secrets | Value |
 | --- | --- |
-| `ESO_AWS_ACCESS_KEY_ID`, `ESO_AWS_SECRET_ACCESS_KEY` | Access key pair for `kurza-infrastructure-eso-reader` (created out-of-band via `scripts/rotate-secret.py eso-key`) |
+| `ESO_AWS_ACCESS_KEY_ID`, `ESO_AWS_SECRET_ACCESS_KEY` | Access key pair for the environment's `eso-reader` IAM user (production: `scripts/rotate-secret.py eso-key`; test: `scripts/setup-rehearsal-foundation.py --apply --create-eso-key`) |
 | `POCKET_OPERATOR_IP` | Dedicated public operator IPs, one per line. Include IPv4 and IPv6 if used. No CIDRs. |
 
-| Repository variables | Value |
+| Environment variables | Value |
 | --- | --- |
-| `TF_STATE_BUCKET`, `BACKUP_BUCKET`, `AWS_REGION`, `AWS_IAM_ROLE` | State bucket, backup bucket, region and role ARN |
-| `POCKET_BACKUP_AGE_RECIPIENT` | Offline `age` public key (`age1...` / `age1pq1...`) for automated backups |
 | `ESO_AWS_CREDENTIALS_REVISION` | Positive integer, initially `1`. Increment on rotation (handled by `scripts/rotate-secret.py eso-key`). |
-| `TS_MAGICDNS_DOMAIN` | Tailnet suffix ending in `.ts.net` |
-| `TS_CLIENT_ID`, `TS_AUDIENCE` | Runner federation |
-| `TS_NODE_CLIENT_ID`, `TS_NODE_AUDIENCE` | Node federation |
+| `TS_CLIENT_ID`, `TS_AUDIENCE` | Runner federation (rotatable per environment) |
+| `TS_NODE_CLIENT_ID`, `TS_NODE_AUDIENCE` | Node federation (rotatable per environment) |
+
+Non-rotating identifiers (`awsRegion`, `awsAccountId`, `awsIamRole`, `tfStateBucket`, `backupBucket`, `tailscaleMagicDnsDomain`, `pocketBackupAgeRecipient`, domains, Tailscale tags/service, and SSM prefix) live in [`environments/production.json`](../environments/production.json) and [`environments/test-ephemeral.json`](../environments/test-ephemeral.json) and are loaded automatically by `environment_profile.py github-env`.
+
+### Pre-rehearsal manual checks (Phase 4 leftovers)
+
+- Confirm obsolete `BWS_*` GitHub secrets/variables and retired Bitwarden Secrets Manager records have been removed.
+- Confirm `cf-waf-token` is a dedicated Cloudflare token scoped strictly to Pocket ID WAF rules (not reused elsewhere).
+- Plan moving local admin AWS CLI usage (used for `00-foundation` and `scripts/setup-rehearsal-foundation.py`) off the AWS root user to an IAM admin/SSO profile.
+- Provision the isolated `recovery-test` foundation with `python3 scripts/setup-rehearsal-foundation.py` (dry-run by default; pass `--apply --create-eso-key` after reviewing) and complete the Tailscale/SSM checklist it prints.
 
 ## 5. Check readiness
 
