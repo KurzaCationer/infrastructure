@@ -65,12 +65,9 @@ class SavedPlanTests(unittest.TestCase):
             "kubernetes_namespace_v1.pocket_id",
             "aws_ssm_parameter.pocket_id_encryption",
             "aws_ssm_parameter.pocket_id_api",
-            "bitwarden-secrets_secret.pocket_id_encryption",
-            "bitwarden-secrets_secret.pocket_id_api",
             "pocketid_group.argocd_admins",
             "pocketid_client.argocd",
             "aws_ssm_parameter.argocd_client",
-            "bitwarden-secrets_secret.argocd_client",
         ):
             for actions in (["delete"], ["delete", "create"], ["create", "delete"]):
                 with self.subTest(address=address, actions=actions):
@@ -176,7 +173,7 @@ class SavedPlanTests(unittest.TestCase):
         ])
         self.cli.side_effect = subprocess.CalledProcessError(1, ["terraform"], output=events)
         err = io.StringIO()
-        with (patch.dict(os.environ, BW_ACCESS_TOKEN="secret-val"),
+        with (patch.dict(os.environ, TF_VAR_eso_aws_secret_access_key="secret-val"),
               contextlib.redirect_stderr(err),
               self.assertRaises(SystemExit)):
             terraform_apply.terraform("apply", "deployment.tfplan")

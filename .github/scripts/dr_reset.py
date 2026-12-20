@@ -64,7 +64,7 @@ CLEANUP_CHECKLIST = """## Disaster-Recovery State Reset Complete
 
 ### Inspect External Side Effects Before Running `Deploy`
 
-- [ ] **Bitwarden Secrets Manager**: Inspect the identity project for orphan generated secrets from the lost installation (`pocket-id-encryption-key`, `pocket-id-provisioning-api-key`, `argocd-pocket-id-client-secret`) and handle conflicts before a fresh `Deploy`.
+- [ ] **AWS SSM Parameter Store**: Inspect `/kurza-infrastructure/identity/` for orphan generated parameters from the lost installation (`pocket-id-encryption-key`, `pocket-id-provisioning-api-key`, `argocd-pocket-id-client-secret`). `02-bootstrap` and `03-identity` create them with `overwrite = true`, and `scripts/restore-pocket-id.py` reconciles the encryption key to match the backup.
 - [ ] **Tailscale**: Remove stale node devices tagged `tag:kurza-cluster` and proxy devices tagged `tag:kurza-k8s-proxy`. Check that `svc:argocd` has no stale backends or approvals.
 - [ ] **Cloudflare**: Review retained DNS records managed by `external-dns` (`kurza.nl`, `dylannas.nl`) and `external-dns-melanie` (`melanievandegraaf.nl`), and confirm the Pocket ID enrollment WAF rule is intact.
 - [ ] **Hetzner**: Confirm the old project, server, and volumes are gone (no unexpected charges), and verify CAX21 capacity and Leap Micro ARM snapshot availability in `nbg1`.

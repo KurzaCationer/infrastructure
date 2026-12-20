@@ -23,14 +23,13 @@ resource "helm_release" "argocd" {
     }),
   ]
 
-  # Keep namespaces and Bitwarden auth Secrets alive during teardown until
+  # Keep namespaces and ESO auth Secret alive during teardown until
   # cleanup_bootstrap.py finishes removing GitOps and Tailscale resources.
   depends_on = [
     kubernetes_namespace_v1.platform,
     kubernetes_namespace_v1.pocket_id,
     kubernetes_namespace_v1.external_secrets,
     kubernetes_secret_v1.aws_ssm_auth,
-    kubernetes_secret_v1.bitwarden_auth,
   ]
 
   # Once bootstrapped, Argo CD self-manages chart version and core config via
@@ -106,6 +105,5 @@ resource "helm_release" "argocd_root" {
     kubernetes_namespace_v1.pocket_id,
     kubernetes_namespace_v1.external_secrets,
     kubernetes_secret_v1.aws_ssm_auth,
-    kubernetes_secret_v1.bitwarden_auth,
   ]
 }

@@ -300,18 +300,6 @@ def check_network_policies(policies):
             }], "Unexpected argocd-server NetworkPolicy")
 
 
-def check_bitwarden_operator(apps, bw_chart):
-    app = one(apps, "Application", "bitwarden-operator")
-    require("resources-finalizer.argocd.argoproj.io" not in app["metadata"].get("finalizers", []),
-            "Bitwarden operator Application must not have a resources finalizer")
-    require(app["spec"]["source"]["helm"]["valuesObject"]["settings"] == {
-        "cloudRegion": "",
-        "bwApiUrlOverride": "https://api.bitwarden.com",
-        "bwIdentityUrlOverride": "https://identity.bitwarden.com",
-    }, "Unexpected Bitwarden operator Helm settings")
-    require(bool(bw_chart), "Bitwarden operator chart must render Kubernetes resources")
-
-
 def check_external_secrets(apps, eso_chart, eso_store):
     app = one(apps, "Application", "external-secrets")
     require("resources-finalizer.argocd.argoproj.io" not in app["metadata"].get("finalizers", []),
@@ -406,7 +394,8 @@ def main():
     ts_platform = children(apps, "tailscale-operator")
     eso_store = children(apps, "external-secrets-store")
     rendered = render_charts(apps)
-    check_bitwarden_operator(apps, rendered["bitwarden-operator"])
+    require(not any(a["kind"] == "Application" and a["metadata"]["name"] == "bitwarden-operator" for a in apps),
+            "Bitwarden operator Application must be retired")
     check_external_secrets(apps, rendered["external-secrets"], eso_store)
     check_tailscale_operator(apps, rendered["tailscale-operator"], ts_platform)
     check_traefik(rendered["traefik"])

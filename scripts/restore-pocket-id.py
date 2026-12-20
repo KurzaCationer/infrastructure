@@ -2,8 +2,8 @@
 """Restore an age-encrypted Pocket ID backup to the cluster.
 
 Decrypts and verifies the archive before mutating the cluster, ensures Cloudflare
-enrollment restriction is active during restore, reconciles the Bitwarden
-encryption key on fresh rebuilds (via bws), restores /app/data with Argo CD
+enrollment restriction is active during restore, reconciles the AWS SSM
+encryption key on fresh rebuilds (via aws ssm put-parameter), restores /app/data with Argo CD
 self-heal safely paused/resumed, reconciles empty terraform/layers/03-identity state on
 fresh rebuilds, and lets the operator choose public access from the terminal.
 """
@@ -33,7 +33,7 @@ from urllib.request import Request, urlopen
 from pocket import (
     APPROVAL_ANNOTATION, approved,
     MaintenanceError as RestoreError, DEFAULT_REPOSITORY, dispatch_and_watch_enrollment, maintenance,
-    BITWARDEN_SECRET_NAME,
+    EXTERNAL_SECRET_NAME,
     DEFAULT_HELPER_IMAGE, DEFAULT_REQUEST_TIMEOUT, DEFAULT_ROLLOUT_TIMEOUT,
     DEPLOYMENT, FORMAT_VERSION, K8S_SECRET_NAME, NAMESPACE, PVC_NAME,
     Kubectl, banner, check_identity_state, helper_pod_manifest, inspect_sqlite_databases,
@@ -156,12 +156,12 @@ def get_cluster_state(k: Kubectl) -> dict[str, Any]:
     if not pvc:
         raise RestoreError(f"PVC {NAMESPACE}/{PVC_NAME} not found.")
 
-    bw_secret = k.json("-n", NAMESPACE, "get", "bitwardensecret", BITWARDEN_SECRET_NAME, allow_not_found=True)
-    encryption_bw_id: str | None = None
-    if bw_secret:
-        for mapping in bw_secret.get("spec", {}).get("map", []):
-            if mapping.get("secretKeyName") == "encryption-key":
-                encryption_bw_id = mapping.get("bwSecretId")
+    ext_secret = k.json("-n", NAMESPACE, "get", "externalsecret", EXTERNAL_SECRET_NAME, allow_not_found=True)
+    encryption_param: str | None = None
+    if ext_secret:
+        for mapping in ext_secret.get("spec", {}).get("data", []):
+            if mapping.get("secretKey") == "encryption-key":
+                encryption_param = (mapping.get("remoteRef") or {}).get("key")
                 break
 
     k8s_secret = k.json("-n", NAMESPACE, "get", "secret", K8S_SECRET_NAME, allow_not_found=True)
@@ -172,7 +172,7 @@ def get_cluster_state(k: Kubectl) -> dict[str, Any]:
         "image": image,
         "pvc": pvc,
         "pvc_uid": pvc["metadata"]["uid"],
-        "encryption_bw_id": encryption_bw_id,
+        "encryption_param": encryption_param,
         "current_encryption_key_sha256": sha256_bytes(current_key.encode("utf-8")) if current_key else None,
     }
 
@@ -199,65 +199,16 @@ def gh_variable_get(repo: str, name: str, required: bool = True) -> str | None:
     return None
 
 
-def bws_server_args(repo: str, work_dir: Path) -> list[str]:
-    server_url = os.environ.get("BWS_SERVER_URL", "").strip()
-    if server_url:
-        return ["--server-url", server_url]
-
-    api_url = (
-        os.environ.get("BWS_API_URL", "").strip()
-        or os.environ.get("BW_API_URL", "").strip()
-        or (gh_variable_get(repo, "BWS_API_URL", required=False) or "")
-    )
-    normalized_api = api_url.rstrip("/")
-    if not normalized_api or normalized_api == "https://api.bitwarden.com":
-        return []
-    if normalized_api == "https://api.bitwarden.eu":
-        return ["--server-url", "https://vault.bitwarden.eu"]
-
-    identity_url = (
-        os.environ.get("BWS_IDENTITY_API_URL", "").strip()
-        or os.environ.get("BW_IDENTITY_API_URL", "").strip()
-        or (gh_variable_get(repo, "BWS_IDENTITY_API_URL", required=False) or "")
-    )
-
-    cfg_path = work_dir / "bws.config"
-    subprocess.run(["bws", "-f", str(cfg_path), "config", "server-api", normalized_api], check=True)
-    if identity_url.strip():
-        subprocess.run(
-            ["bws", "-f", str(cfg_path), "config", "server-identity", identity_url.rstrip("/")],
-            check=True,
-        )
-    set_restrictive_permissions(cfg_path)
-    return ["--config-file", str(cfg_path)]
-
-
-def get_bws_access_token(cached_token: str | None = None) -> str:
-    if cached_token:
-        return cached_token
-    for var in ("BWS_ACCESS_TOKEN", "BW_ACCESS_TOKEN"):
-        value = os.environ.get(var, "").strip()
-        if value:
-            return value
-    token = getpass.getpass("Enter BWS_ACCESS_TOKEN (Bitwarden Secrets Manager): ").strip()
-    if not token:
-        raise RestoreError("BWS_ACCESS_TOKEN is required for Bitwarden / Terraform reconciliation.")
-    return token
-
-
 def refresh_bootstrap_encryption_key_state(
     repo_root: Path,
     repo: str,
-    bws_token: str,
     backup_encryption_key: str,
 ) -> None:
     require_tools("terraform")
     state_bucket = gh_variable_get(repo, "TF_STATE_BUCKET", required=True)
     aws_region = gh_variable_get(repo, "AWS_REGION", required=True)
-    bw_org_id = gh_variable_get(repo, "BWS_ORGANIZATION_ID", required=True)
-    bw_project_id = gh_variable_get(repo, "BWS_IDENTITY_PROJECT_ID", required=True)
     ts_domain = gh_variable_get(repo, "TS_MAGICDNS_DOMAIN", required=True)
-    assert state_bucket and aws_region and bw_org_id and bw_project_id and ts_domain
+    assert state_bucket and aws_region and ts_domain
 
     bootstrap_dir = repo_root / "terraform" / "layers" / "02-bootstrap"
     print("Refreshing terraform/layers/02-bootstrap encryption key state...", flush=True)
@@ -277,24 +228,18 @@ def refresh_bootstrap_encryption_key_state(
         check=False,
     )
     if init_proc.returncode != 0:
-        err = init_proc.stderr.strip().replace(bws_token, "[redacted]").replace(backup_encryption_key, "[redacted]")
+        err = init_proc.stderr.strip().replace(backup_encryption_key, "[redacted]")
         raise RestoreError(f"terraform/layers/02-bootstrap init failed: {err}")
 
     env = {
         **os.environ,
-        "BW_ACCESS_TOKEN": bws_token,
         "TF_VAR_state_bucket": state_bucket,
         "TF_VAR_aws_region": aws_region,
-        "TF_VAR_bitwarden_organization_id": bw_org_id,
-        "TF_VAR_bitwarden_identity_project_id": bw_project_id,
         "TF_VAR_tailscale_magicdns_domain": ts_domain,
-        # bitwarden_operator_access_token is ephemeral/write-only (data_wo);
-        # -refresh-only never writes it, so only satisfy variable validation if unset.
-        "TF_VAR_bitwarden_operator_access_token": (
-            os.environ.get("TF_VAR_bitwarden_operator_access_token")
-            or os.environ.get("BWS_OPERATOR_ACCESS_TOKEN")
-            or "unused-for-refresh"
-        ),
+        # eso_aws_* variables are ephemeral/write-only (data_wo);
+        # -refresh-only never writes them, so satisfy validation if unset.
+        "TF_VAR_eso_aws_access_key_id": os.environ.get("TF_VAR_eso_aws_access_key_id") or "unused-for-refresh",
+        "TF_VAR_eso_aws_secret_access_key": os.environ.get("TF_VAR_eso_aws_secret_access_key") or "unused-for-refresh",
         "TF_LOG": "OFF",
         "TF_LOG_PROVIDER": "OFF",
         "CHECKPOINT_DISABLE": "1",
@@ -305,7 +250,7 @@ def refresh_bootstrap_encryption_key_state(
             f"-chdir={bootstrap_dir}",
             "apply",
             "-refresh-only",
-            "-target=bitwarden-secrets_secret.pocket_id_encryption",
+            "-target=aws_ssm_parameter.pocket_id_encryption",
             "-input=false",
             "-no-color",
             "-auto-approve",
@@ -316,11 +261,11 @@ def refresh_bootstrap_encryption_key_state(
         check=False,
     )
     if refresh_proc.returncode != 0:
-        err = refresh_proc.stderr.strip().replace(bws_token, "[redacted]").replace(backup_encryption_key, "[redacted]")
+        err = refresh_proc.stderr.strip().replace(backup_encryption_key, "[redacted]")
         raise RestoreError(f"terraform/layers/02-bootstrap refresh failed: {err}")
 
     bootstrap_state = read_state("bootstrap")
-    key_record = bootstrap_state.get(("bitwarden-secrets_secret", "pocket_id_encryption"))
+    key_record = bootstrap_state.get(("aws_ssm_parameter", "pocket_id_encryption"))
     if not key_record or key_record.get("value") != backup_encryption_key:
         raise RestoreError(
             "Bootstrap state pocket_id_encryption.value does not match the restored backup key after refresh."
@@ -335,63 +280,66 @@ def reconcile_encryption_key(
     backup_encryption_key: str,
     backup_key_sha256: str,
     work_dir: Path,
-    bws_token: str | None = None,
     repo_root: Path | None = None,
-) -> str | None:
+) -> None:
     if cluster_state["current_encryption_key_sha256"] == backup_key_sha256:
         print("Cluster encryption-key already matches backup.", flush=True)
-        return bws_token
+        return
 
-    bw_secret_id = cluster_state.get("encryption_bw_id")
-    if not bw_secret_id or bw_secret_id == "set-by-bootstrap":
+    param_name = cluster_state.get("encryption_param")
+    if not param_name or not param_name.startswith("/"):
         raise RestoreError(
-            "Cluster encryption-key does not match backup, and BitwardenSecret/pocket-id "
-            "does not contain a resolved encryption-key UUID."
+            "Cluster encryption-key does not match backup, and ExternalSecret/pocket-id "
+            "does not contain a resolved SSM encryption-key parameter name."
         )
+    key_bytes = len(backup_encryption_key.encode("utf-8"))
+    if key_bytes < 1 or key_bytes > 4096:
+        raise RestoreError(f"Backup encryption key byte length {key_bytes} exceeds SSM Standard tier limit.")
+
+    aws_region = gh_variable_get(repo, "AWS_REGION", required=True)
+    assert aws_region
 
     banner(
         "ENCRYPTION KEY MISMATCH DETECTED (FRESH REBUILD)",
-        f"Updating Bitwarden secret {bw_secret_id} to match the backed-up key",
-        "and waiting for sm-operator to resync Secret/pocket-id before restoring data.",
+        f"Updating SSM parameter {param_name} to match the backed-up key",
+        "and waiting for External Secrets Operator to resync Secret/pocket-id before restoring data.",
     )
-    require_tools("bws")
-    token = get_bws_access_token(bws_token)
-    extra_args = bws_server_args(repo, work_dir)
-    env = os.environ.copy()
-    env["BWS_ACCESS_TOKEN"] = token
-
-    edit_proc = subprocess.run(
-        [
-            "bws",
-            *extra_args,
-            "secret",
-            "edit",
-            "--output",
-            "none",
-            "--value",
-            backup_encryption_key,
-            bw_secret_id,
-        ],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
+    require_tools("aws")
+    payload_path = work_dir / "put-encryption-key.json"
+    payload_path.write_text(
+        json.dumps({
+            "Name": param_name,
+            "Value": backup_encryption_key,
+            "Type": "SecureString",
+            "Tier": "Standard",
+            "Overwrite": True,
+        }),
+        encoding="utf-8",
     )
-    if edit_proc.returncode != 0:
-        raise RestoreError(
-            f"bws secret edit failed for {bw_secret_id} (exit {edit_proc.returncode}): "
-            f"{edit_proc.stderr.strip()}"
+    set_restrictive_permissions(payload_path)
+    try:
+        put_proc = subprocess.run(
+            ["aws", "ssm", "put-parameter", "--region", aws_region, "--cli-input-json", f"file://{payload_path}"],
+            capture_output=True,
+            text=True,
+            check=False,
         )
-    print(f"Updated Bitwarden secret {bw_secret_id}. Triggering Kubernetes Secret resync...", flush=True)
+    finally:
+        if payload_path.exists():
+            payload_path.unlink()
+    if put_proc.returncode != 0:
+        err = put_proc.stderr.strip().replace(backup_encryption_key, "[redacted]")
+        raise RestoreError(f"aws ssm put-parameter failed for {param_name} (exit {put_proc.returncode}): {err}")
+    print(f"Updated SSM parameter {param_name}. Triggering Kubernetes Secret resync...", flush=True)
 
-    now_iso = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    now_epoch = str(int(time.time()))
     k.run(
         "-n",
         NAMESPACE,
         "annotate",
-        "bitwardensecret",
-        BITWARDEN_SECRET_NAME,
-        f"backup.kurza.nl/resync-at={now_iso}",
+        "externalsecret",
+        EXTERNAL_SECRET_NAME,
+        f"force-sync={now_epoch}",
         "--overwrite",
         check=False,
     )
@@ -408,14 +356,13 @@ def reconcile_encryption_key(
                 refresh_bootstrap_encryption_key_state(
                     repo_root or Path(__file__).resolve().parents[1],
                     repo,
-                    token,
                     backup_encryption_key,
                 )
-                return token
+                return
         time.sleep(3)
 
     raise RestoreError(
-        "Timed out waiting for sm-operator to resync Secret/pocket-id with the updated encryption-key. "
+        "Timed out waiting for External Secrets Operator to resync Secret/pocket-id with the updated encryption-key. "
         "Aborting before touching /app/data."
     )
 
@@ -620,21 +567,21 @@ def verify_tracked_identity(
         raise RestoreError("Tracked argocd-admins group ID does not match the restored archive.")
 
     client = identity.get(("pocketid_client", "argocd"))
-    bw_client = identity.get(("bitwarden-secrets_secret", "argocd_client"))
+    ssm_client = identity.get(("aws_ssm_parameter", "argocd_client"))
     k8s_oidc = identity.get(("kubernetes_secret_v1", "argocd_oidc"))
     client_secret = client.get("client_secret") if isinstance(client, dict) else None
-    bw_secret = bw_client.get("value") if isinstance(bw_client, dict) else None
+    ssm_secret = ssm_client.get("value") if isinstance(ssm_client, dict) else None
     k8s_secret = (k8s_oidc.get("data") or {}).get("client-secret") if isinstance(k8s_oidc, dict) else None
 
     if (
         not isinstance(client, dict)
         or client.get("client_id") != "argocd"
         or not client_secret
-        or client_secret != bw_secret
+        or client_secret != ssm_secret
         or client_secret != k8s_secret
     ):
         raise RestoreError(
-            "Tracked argocd client secret does not match between Pocket ID, Bitwarden, and Kubernetes in 03-identity state."
+            "Tracked argocd client secret does not match between Pocket ID, SSM, and Kubernetes in 03-identity state."
         )
 
     if not resume_mode:
@@ -1009,7 +956,7 @@ def main(argv: list[str] | None = None) -> int:
             f"Target PVC UID:    {cluster_state['pvc_uid']}",
             f"SQLite DBs:        {len(sqlite_dbs)} (integrity=ok, users={total_users})",
             "WAF:              Restrict and verify before writing data",
-            f"Encryption key:    {'MATCH' if key_matches else 'MISMATCH (will update Bitwarden secret via bws)'}",
+            f"Encryption key:    {'MATCH' if key_matches else 'MISMATCH (will update SSM parameter via AWS CLI)'}",
             "Post-restore WAF:  " + ("KEEP RESTRICTED" if args.keep_restricted else
                                     "RELEASE" if args.release else "ASK AFTER HEALTH CHECK"),
         ]

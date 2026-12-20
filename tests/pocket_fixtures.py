@@ -78,8 +78,9 @@ def build_bundle(
         "format_version": 1, "created_at_utc": "2026-12-17T04:00:00Z",
         "cluster_api_server": "https://100.64.0.1:6443", "pocket_id_image": TEST_IMAGE,
         "namespace": "pocket-id", "pvc_name": "pocket-id-data", "pvc_uid": "pvc-uid-1111",
-        "bitwarden_refs": {
-            "organization_id": "org-1", "encryption_key_secret_id": "bw-enc-1", "api_key_secret_id": "bw-api-1",
+        "ssm_refs": {
+            "encryption_key_parameter_name": "/kurza-infrastructure/identity/pocket-id-encryption-key",
+            "api_key_parameter_name": "/kurza-infrastructure/identity/pocket-id-provisioning-api-key",
         },
         "data_files_count": 2 + int(extra_member is not None),
         "sqlite_databases": pocket.inspect_sqlite_databases(data_src),

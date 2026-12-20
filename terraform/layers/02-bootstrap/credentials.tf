@@ -36,25 +36,6 @@ resource "kubernetes_secret_v1" "aws_ssm_auth" {
   type             = "Opaque"
 }
 
-# Kept temporarily during PR 2 dual-run for fast rollback; removed in PR 3.
-resource "kubernetes_secret_v1" "bitwarden_auth" {
-  for_each = {
-    tailscale            = kubernetes_namespace_v1.platform["tailscale"].metadata[0].name
-    external-dns         = kubernetes_namespace_v1.platform["external-dns"].metadata[0].name
-    external-dns-melanie = kubernetes_namespace_v1.platform["external-dns-melanie"].metadata[0].name
-    pocket-id            = kubernetes_namespace_v1.pocket_id.metadata[0].name
-    cert-manager         = "cert-manager"
-  }
-
-  metadata {
-    name      = "bitwarden-auth"
-    namespace = each.value
-  }
-  data_wo          = { token = var.bitwarden_operator_access_token }
-  data_wo_revision = var.bitwarden_operator_access_token_revision
-  type             = "Opaque"
-}
-
 resource "random_password" "pocket_id_encryption" {
   length  = 64
   special = false

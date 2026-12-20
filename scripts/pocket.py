@@ -21,7 +21,7 @@ DEFAULT_REPOSITORY = "KurzaCationer/infrastructure"
 NAMESPACE = "pocket-id"
 DEPLOYMENT = "pocket-id"
 PVC_NAME = "pocket-id-data"
-BITWARDEN_SECRET_NAME = "pocket-id"
+EXTERNAL_SECRET_NAME = "pocket-id"
 K8S_SECRET_NAME = "pocket-id"
 ARGOCD_NAMESPACE = "argocd"
 ARGOCD_ROOT_APP = "infrastructure"
@@ -132,13 +132,16 @@ def check_identity_state(
     identity: dict[tuple[str, str], dict[str, Any]],
 ) -> list[str]:
     checks = []
-    key = bootstrap["bitwarden-secrets_secret", "pocket_id_encryption"]
+    key = bootstrap["aws_ssm_parameter", "pocket_id_encryption"]
     if not (key["value"] and key["value"] == payload["encryption_key"]):
         raise MaintenanceError("FAIL - Encryption key matches bootstrap state")
     checks.append("Encryption key matches bootstrap state")
-    if not (key["id"] and key["id"] == manifest["bitwarden_refs"]["encryption_key_secret_id"]):
-        raise MaintenanceError("FAIL - Bitwarden key reference matches")
-    checks.append("Bitwarden key reference matches")
+    if "ssm_refs" in manifest:
+        if not (key["name"] and key["name"] == manifest["ssm_refs"]["encryption_key_parameter_name"]):
+            raise MaintenanceError("FAIL - SSM encryption key parameter name matches")
+        checks.append("SSM encryption key parameter name matches")
+    else:
+        checks.append("Legacy pre-SSM backup manifest (encryption key value verified)")
     group = identity["pocketid_group", "argocd_admins"]
     if not (group["id"] and any(d.get("argocd_admins_group_id") == group["id"] for d in dbs)):
         raise MaintenanceError("FAIL - Restored admin group matches identity state")
@@ -148,11 +151,11 @@ def check_identity_state(
     if not (
         oidc and client["client_id"] == "argocd"
         and oidc == client["client_secret"]
-        == identity["bitwarden-secrets_secret", "argocd_client"]["value"]
+        == identity["aws_ssm_parameter", "argocd_client"]["value"]
         == identity["kubernetes_secret_v1", "argocd_oidc"]["data"]["client-secret"]
     ):
-        raise MaintenanceError("FAIL - OIDC secret matches client, Bitwarden and Kubernetes records in identity state")
-    checks.append("OIDC secret matches client, Bitwarden and Kubernetes records in identity state")
+        raise MaintenanceError("FAIL - OIDC secret matches client, SSM and Kubernetes records in identity state")
+    checks.append("OIDC secret matches client, SSM and Kubernetes records in identity state")
     return checks
 
 

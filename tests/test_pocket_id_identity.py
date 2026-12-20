@@ -18,12 +18,12 @@ GROUPS_PATH = "/api/admin/user-groups?search=argocd-admins"
 class IdentityReconcileTests(PocketTestCase):
     def make_identity_state(
         self, *, group_id=GROUP_ID, client_id="argocd", client_secret="oidc-secret",
-        bw_secret="oidc-secret", k8s_secret="oidc-secret",
+        ssm_secret="oidc-secret", k8s_secret="oidc-secret",
     ):
         return {
             ("pocketid_group", "argocd_admins"): {"id": group_id},
             ("pocketid_client", "argocd"): {"client_id": client_id, "client_secret": client_secret},
-            ("bitwarden-secrets_secret", "argocd_client"): {"value": bw_secret},
+            ("aws_ssm_parameter", "argocd_client"): {"value": ssm_secret},
             ("kubernetes_secret_v1", "argocd_oidc"): {"data": {"client-secret": k8s_secret}},
         }
 
@@ -102,7 +102,7 @@ class IdentityReconcileTests(PocketTestCase):
         cases = (
             ({"saved_group": "other-group"}, "does not match the restored archive"),
             ({"live_group": "other-live-group"}, "does not match live Pocket ID"),
-            ({"identity_state": self.make_identity_state(bw_secret="wrong-bw")}, "Bitwarden"),
+            ({"identity_state": self.make_identity_state(ssm_secret="wrong-ssm")}, "SSM"),
             ({"identity_state": self.make_identity_state(k8s_secret="wrong-k8s")}, "Kubernetes"),
             ({"secret_payload": {"argocd_oidc_client_secret": "other-oidc"}}, "restored backup archive"),
             ({"secret_payload": {}}, "missing argocd_oidc_client_secret"),

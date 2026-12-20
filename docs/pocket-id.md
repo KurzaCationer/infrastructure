@@ -52,7 +52,7 @@ Expect a private `.verified.json` receipt beside the archive. This checks decryp
 
 ### Restore to a cluster
 
-Use a healthy, restricted target with a bound claim, Terraform, AWS access and space for the staged data alongside the current files. A different key also requires `bws` and Bitwarden write access. Preserve the current data before overwriting it.
+Use a healthy, restricted target with a bound claim, Terraform, AWS access and space for the staged data alongside the current files. A different key also requires SSM write access on `/kurza-infrastructure/identity/pocket-id-encryption-key`. Preserve the current data before overwriting it.
 
 ```bash
 python3 scripts/restore-pocket-id.py "$archive" --keep-restricted
@@ -60,7 +60,7 @@ python3 scripts/restore-pocket-id.py "$archive" --keep-restricted
 
 1. Inspect the target, image, claim UID and key status. Type `restore` only for the intended volume. The script restricts public access before replacing files.
 2. If identity state is missing, the script can import the restored admin group. Typing `replace` removes the untracked Argo CD client and interrupts SSO until release recreates it.
-3. **Check identity before release.** When `bws secret edit` updates the encryption key, [restore](../scripts/restore-pocket-id.py) refreshes `02-bootstrap` state (`bitwarden-secrets_secret.pocket_id_encryption`) and confirms it matches the backup key. When Terraform already tracks both group and client, it verifies them against the archive, `03-identity` state and live Pocket ID and stops on any mismatch.
+3. **Check identity before release.** When `aws ssm put-parameter` updates the encryption key, [restore](../scripts/restore-pocket-id.py) refreshes `02-bootstrap` state (`aws_ssm_parameter.pocket_id_encryption`) and confirms it matches the backup key. When Terraform already tracks both group and client, it verifies them against the archive, `03-identity` state and live Pocket ID and stops on any mismatch.
 4. Verify the previous administrator can sign in from an allowed address. Follow [release and SSO checks](#administrator-enrollment). Take a new backup and verify it against the recovered states.
 
 ### Resume interrupted identity recovery
@@ -79,10 +79,10 @@ Confirm the target and type `resume`. This skips volume restore and archive comp
 
 ```bash
 kubectl -n argocd get application pocket-id
-kubectl -n pocket-id get bitwardensecret,pvc,pods,httproute
+kubectl -n pocket-id get externalsecret,pvc,pods,httproute
 kubectl -n pocket-id rollout status deployment/pocket-id --timeout=300s
 ```
 
-Check Bitwarden sync, certificate readiness, route attachment and DNS. Expect HTTP 200 on [discovery](https://auth.kurza.nl/.well-known/openid-configuration) after release and 403 from outside the allowlist while restricted.
+Check ExternalSecret sync, certificate readiness, route attachment and DNS. Expect HTTP 200 on [discovery](https://auth.kurza.nl/.well-known/openid-configuration) after release and 403 from outside the allowlist while restricted.
 
 Before upgrades, verify a backup and retain the original state and client secret. A v3 SQLite migration needs GitHub release access and executable, writable `/app/cache`. Restore v2 data before rolling back to v2. Plan hostname changes separately because passkeys depend on the relying party domain.

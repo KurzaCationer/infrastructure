@@ -77,27 +77,3 @@ variable "eso_aws_credentials_revision" {
     error_message = "The credentials revision must be a positive integer."
   }
 }
-
-# Kept temporarily during PR 2 dual-run; removed in PR 3.
-variable "bitwarden_operator_access_token" {
-  description = "Bitwarden machine token for the in-cluster operator; never saved in plans or state."
-  type        = string
-  sensitive   = true
-  ephemeral   = true
-
-  validation {
-    condition     = var.bitwarden_operator_access_token != null && trimspace(var.bitwarden_operator_access_token) != ""
-    error_message = "Provide the Bitwarden operator machine token."
-  }
-}
-
-variable "bitwarden_operator_access_token_revision" {
-  description = "Increment when rotating the write-only Bitwarden operator token."
-  type        = number
-  default     = 1
-
-  validation {
-    condition     = var.bitwarden_operator_access_token_revision != null && var.bitwarden_operator_access_token_revision >= 1 && floor(var.bitwarden_operator_access_token_revision) == var.bitwarden_operator_access_token_revision
-    error_message = "The token revision must be a positive integer."
-  }
-}

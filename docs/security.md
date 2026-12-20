@@ -2,31 +2,30 @@
 
 Terraform state and its history hold admin credentials and identity secrets. Cloud-init receives the node key. Keep state, plans, kubeconfigs, raw provider output, backups and receipts out of Git, logs and artifacts.
 
-## Bitwarden access
+## AWS SSM Parameter Store and ESO access
 
-The [bootstrap layer](../terraform/layers/02-bootstrap/credentials.tf) uses **one reader token in five namespaces**. Secret mappings select what gets synchronized. Anyone with the token inherits the [machine account’s project access](https://bitwarden.com/help/machine-accounts/).
+Secrets are stored in **AWS SSM Parameter Store** (`eu-central-1`, Standard tier, default `alias/aws/ssm`, `$0/mo`) and synced into Kubernetes by **External Secrets Operator** (ESO). See [ADR 0005](adr/0005-use-aws-ssm-and-external-secrets.md).
 
-| Current token | Access |
-| --- | --- |
-| `BWS_ACCESS_TOKEN` | Read provisioning credentials and the Cloudflare WAF token. Read and write the identity project. |
-| `BWS_OPERATOR_ACCESS_TOKEN` | Read Tailscale OAuth, both DNS tokens and the identity project. The token reaches `tailscale`, `cert-manager`, `external-dns`, `external-dns-melanie` and `pocket-id`. |
+| Path prefix | Parameters | Who may access |
+| --- | --- | --- |
+| `/kurza-infrastructure/provisioning/*` | `hcloud-token`, `cf-waf-token`, `ssh-public-key`, `ssh-private-key` | GitHub Actions OIDC role: read-only. ESO: denied. |
+| `/kurza-infrastructure/networking/*` | `cloudflare-external-dns-token`, `cloudflare-external-dns-melanie-token`, `tailscale-operator-client-id`, `tailscale-operator-client-secret` | ESO IAM user: read-only. CI: denied. Operator writes manually. |
+| `/kurza-infrastructure/identity/*` | `pocket-id-encryption-key`, `pocket-id-provisioning-api-key`, `argocd-pocket-id-client-secret` | GitHub Actions OIDC role: read/write/delete (plus metadata-only `ssm:DescribeParameters`). ESO IAM user: read-only on `pocket-id-*` only (excluding `argocd-pocket-id-client-secret`). |
 
-**Planned separation.** Provisioning, networking and identity would use all three projects and machine accounts on [Secrets Manager Free](https://bitwarden.com/help/secrets-manager-plans/), which allows two users. Check capacity first. Separate readers require bootstrap and rotation changes. Networking would still share both DNS credentials. The identity reader could still read the Argo CD client secret.
-
-Prioritize production. Use a separate test organization if available within free limits. A [second token for the same account](https://bitwarden.com/help/access-tokens/) retains its permissions. Defer live tests if isolation is unavailable.
+The `kurza-infrastructure-eso-reader` IAM user's access key is stored only in GitHub Secrets (`ESO_AWS_ACCESS_KEY_ID` / `ESO_AWS_SECRET_ACCESS_KEY`), never in `foundation/terraform.tfstate`. `02-bootstrap` writes it to **one** Secret (`external-secrets/aws-ssm-auth`) via write-only `data_wo`. `ClusterSecretStore/aws-ssm` allowlists only `tailscale`, `external-dns`, `external-dns-melanie`, `pocket-id`, and `cert-manager`. `03-identity` writes `argocd/argocd-pocket-id` directly.
 
 ## Rotate a credential
 
-For routine rotation, verify the replacement before revoking the old credential. Revoke compromised credentials promptly.
+For routine rotation, verify the replacement before revoking the old credential. Revoke compromised credentials promptly. Use [`scripts/rotate-secret.py`](../scripts/rotate-secret.py) locally (never in CI):
 
-| Credential | Change and verify |
+| Credential | Command and verification |
 | --- | --- |
-| Operator reader | Update `BWS_OPERATOR_ACCESS_TOKEN` and increment `BWS_OPERATOR_ACCESS_TOKEN_REVISION`. Run Deploy. Confirm all five namespaces can sync. To roll back, restore the previous token with a new revision. |
-| Provisioning | Update `BWS_ACCESS_TOKEN`. Verify provisioning reads and identity project access on the next approved run. |
-| Tailscale operator OAuth | Update Bitwarden, wait for sync, then run `kubectl -n tailscale rollout restart deployment/operator`. Verify private Argo CD access. |
-| DNS | Rotate one account at a time. Verify sync in cert-manager and its DNS namespace, restart the affected DNS controller and check records and certificate renewal. |
-| Enrollment WAF | Replace its separate Bitwarden record value. [Restrict and verify access](pocket-id.md#administrator-enrollment) before release. |
-| Pocket ID encryption key | Preserve the [matching key](pocket-id-encryption-key.md) for the lifetime of the database. Exclude it from routine rotation. |
+| ESO IAM access key | `python3 scripts/rotate-secret.py eso-key` creates a second key, updates GitHub Secrets, and increments `ESO_AWS_CREDENTIALS_REVISION`. Run Deploy, verify `ClusterSecretStore/aws-ssm` is `Valid` and all 6 `ExternalSecret`s are `SecretSynced`, then run `--prune <OLD_ACCESS_KEY_ID>`. |
+| Hetzner token | `python3 scripts/rotate-secret.py hcloud-token`. Verify on the next approved Deploy or image build before revoking the old token. |
+| Tailscale operator OAuth | `python3 scripts/rotate-secret.py tailscale-operator-client-secret`. Force-sync `tailscale/tailscale-operator-oauth`, run `kubectl -n tailscale rollout restart deployment/operator`, and verify private Argo CD access. |
+| DNS tokens | Rotate one account at a time (`cloudflare-external-dns-token` or `cloudflare-external-dns-melanie-token`). Force-sync `cert-manager` and the affected DNS namespace, restart that controller, and check records and certificate renewal. |
+| Enrollment WAF | `python3 scripts/rotate-secret.py cf-waf-token`. [Restrict and verify access](pocket-id.md#administrator-enrollment) before release. |
+| Pocket ID encryption key | Preserve the [matching key](pocket-id-encryption-key.md) for the lifetime of the database. `scripts/rotate-secret.py` explicitly refuses to rotate it. |
 
 ## Node enrollment
 

@@ -30,12 +30,9 @@ def protected(resource):
         ("kubernetes_namespace_v1", "pocket_id"),
         ("aws_ssm_parameter", "pocket_id_encryption"),
         ("aws_ssm_parameter", "pocket_id_api"),
-        ("bitwarden-secrets_secret", "pocket_id_encryption"),
-        ("bitwarden-secrets_secret", "pocket_id_api"),
         ("pocketid_group", "argocd_admins"),
         ("pocketid_client", "argocd"),
         ("aws_ssm_parameter", "argocd_client"),
-        ("bitwarden-secrets_secret", "argocd_client"),
     }
 
 
@@ -78,10 +75,9 @@ def inspect_plan(plan, *, established=False):
 def print_error_diagnostics(raw):
     if not raw:
         return
-    secrets = [os.environ[k] for k in ("BW_ACCESS_TOKEN", "TF_VAR_tailscale_auth_key",
+    secrets = [os.environ[k] for k in ("TF_VAR_tailscale_auth_key",
                                       "TF_VAR_eso_aws_access_key_id", "TF_VAR_eso_aws_secret_access_key",
-                                      "TF_VAR_bitwarden_operator_access_token", "CF_WAF_TOKEN",
-                                      "POCKET_OPERATOR_IP", "HCLOUD_TOKEN") if os.environ.get(k)]
+                                      "CF_WAF_TOKEN", "POCKET_OPERATOR_IP", "HCLOUD_TOKEN") if os.environ.get(k)]
     text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else raw
     for line in text.splitlines():
         try:
@@ -160,19 +156,12 @@ def check_state():
     elif status == "enabled":
         if layer == "cluster" and not any(kind == "hcloud_server" for kind, _ in managed):
             sys.exit("Missing cluster server. Recover the cluster state before deploying.")
-        if layer == "bootstrap":
-            ssm_ok = {
-                ("kubernetes_namespace_v1", "pocket_id"),
-                ("aws_ssm_parameter", "pocket_id_encryption"),
-                ("aws_ssm_parameter", "pocket_id_api"),
-            } <= managed
-            bws_ok = {
-                ("kubernetes_namespace_v1", "pocket_id"),
-                ("bitwarden-secrets_secret", "pocket_id_encryption"),
-                ("bitwarden-secrets_secret", "pocket_id_api"),
-            } <= managed
-            if not (ssm_ok or bws_ok):
-                sys.exit("Missing protected bootstrap state. Recover the originals before deploying.")
+        if layer == "bootstrap" and not {
+            ("kubernetes_namespace_v1", "pocket_id"),
+            ("aws_ssm_parameter", "pocket_id_encryption"),
+            ("aws_ssm_parameter", "pocket_id_api"),
+        } <= managed:
+            sys.exit("Missing protected bootstrap state. Recover the originals before deploying.")
 
 
 def run(operation):
