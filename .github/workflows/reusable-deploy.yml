@@ -41,7 +41,7 @@ jobs:
        (inputs.profile == 'test-ephemeral' && inputs.environment == 'recovery-test')) &&
       inputs.profile == 'production' && github.event_name == 'workflow_dispatch' && inputs.rebuild_image
     environment: ${{ inputs.environment }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: read
@@ -72,7 +72,7 @@ jobs:
     needs: check_image
     if: github.run_attempt == 1 && needs.check_image.outputs.revision != ''
     environment: ${{ inputs.environment }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 120
     permissions:
       contents: read
@@ -118,7 +118,7 @@ jobs:
       (!inputs.rebuild_image || (needs.check_image.result == 'success' &&
        needs.check_image.outputs.revision != '' && needs.image.result == 'success'))
     environment: ${{ inputs.environment }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 210
     permissions:
       contents: read
@@ -161,7 +161,7 @@ jobs:
       - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
         if: steps.prepare.outputs.allowed == 'true'
         with:
-          version: '1.106.6'
+          version: '1.106.7'
           oauth-client-id: ${{ vars.TS_CLIENT_ID }}
           audience: ${{ vars.TS_AUDIENCE }}
           tags: ${{ inputs.ci_tag }}

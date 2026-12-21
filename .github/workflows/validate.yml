@@ -20,7 +20,7 @@ concurrency:
 jobs:
   changes:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       foundation: ${{ steps.select.outputs.foundation }}
       cluster: ${{ steps.select.outputs.cluster }}
@@ -46,7 +46,7 @@ jobs:
     name: Validate foundation
     needs: changes
     if: ${{ !cancelled() && !github.event.deleted && needs.changes.outputs.foundation != 'false' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     env:
       LAYER: 00-foundation
     steps: &terraform_steps
@@ -72,7 +72,7 @@ jobs:
     name: Validate cluster
     needs: changes
     if: ${{ !cancelled() && !github.event.deleted && needs.changes.outputs.cluster != 'false' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     env:
       LAYER: 01-cluster
     steps: *terraform_steps
@@ -81,7 +81,7 @@ jobs:
     name: Validate bootstrap
     needs: changes
     if: ${{ !cancelled() && !github.event.deleted && needs.changes.outputs.bootstrap != 'false' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     env:
       LAYER: 02-bootstrap
     steps: *terraform_steps
@@ -90,7 +90,7 @@ jobs:
     name: Validate identity
     needs: changes
     if: ${{ !cancelled() && !github.event.deleted && needs.changes.outputs.identity != 'false' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     env:
       LAYER: 03-identity
     steps: *terraform_steps
@@ -100,7 +100,7 @@ jobs:
     if: ${{ !cancelled() && !github.event.deleted && needs.changes.outputs.manifests != 'false' }}
     env:
       PYTHONPATH: .github/scripts
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - *checkout
       - name: Test workflows and recovery

@@ -24,7 +24,7 @@ jobs:
       (inputs.profile == 'production' && inputs.environment == 'production') ||
       (inputs.profile == 'test-ephemeral' && inputs.environment == 'recovery-test')
     environment: ${{ inputs.environment }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
       contents: read
@@ -69,7 +69,7 @@ jobs:
       - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
         if: steps.state.outputs.status == 'enabled'
         with:
-          version: '1.106.6'
+          version: '1.106.7'
           oauth-client-id: ${{ vars.TS_CLIENT_ID }}
           audience: ${{ vars.TS_AUDIENCE }}
           tags: ${{ inputs.ci_tag }}

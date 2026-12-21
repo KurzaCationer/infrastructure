@@ -8,7 +8,7 @@ case "$arch" in arm|x86|both|verify) ;; *) echo "Expected arm, x86, both or veri
 terraform get
 cd .terraform/modules/cluster/packer-template
 # Pin the manifest separately so a module update cannot silently change the trust roots.
-echo 'c914f1ba0d35f5dc31f3e97ec92db68c001ebc25928a649bca4b81e25940f744  security-bundle.sha256' | sha256sum --check
+echo '29bb57eed0e0ef9237274aec54cfea4a96fdc47b64457b4ac1a8f6eb1f02d60e  security-bundle.sha256' | sha256sum --check
 sha256sum --check security-bundle.sha256
 if [[ "$arch" == verify ]]; then exit 0; fi
 

@@ -37,7 +37,7 @@ jobs:
       inputs.confirmation == 'destroy' &&
       (inputs.recovery == 'verified' || inputs.recovery == 'retire')
     environment: ${{ inputs.environment }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 225
     permissions:
       contents: read
@@ -69,7 +69,7 @@ jobs:
           operation: destroy
       - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
         with:
-          version: '1.106.6'
+          version: '1.106.7'
           oauth-client-id: ${{ vars.TS_CLIENT_ID }}
           audience: ${{ vars.TS_AUDIENCE }}
           tags: ${{ inputs.ci_tag }}
