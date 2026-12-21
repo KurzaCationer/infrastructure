@@ -25,6 +25,7 @@ FOUNDATION_DIR = REPO_ROOT / "terraform" / "layers" / "00-foundation"
 DEFAULT_REPO = "KurzaCationer/infrastructure"
 DEFAULT_ENVIRONMENT = "recovery-test"
 DEFAULT_AGE_KEY_PATH = Path.home() / "pocket-id-backups" / "recovery-test.agekey"
+DEFAULT_TF_DATA_DIR = Path.home() / ".terraform-data" / "recovery-test-foundation"
 ALLOWED_BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$")
 
 
@@ -75,15 +76,24 @@ def build_foundation_config(
         "github_actions_role_name": github_actions_role_name,
         "eso_reader_user_name": eso_reader_user_name,
         "parameter_prefix": prefix,
+        "name_prefix": prefix.lstrip("/"),
     }
 
 
-def _run(cmd: list[str], *, input_text: str | None = None, check: bool = True, capture: bool = False) -> subprocess.CompletedProcess:
+def _run(
+    cmd: list[str],
+    *,
+    input_text: str | None = None,
+    check: bool = True,
+    capture: bool = False,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess:
     return subprocess.run(
         cmd,
         input=input_text,
         text=True,
         check=check,
+        env=env,
         stdout=subprocess.PIPE if capture else None,
         stderr=subprocess.PIPE if capture else None,
     )
@@ -113,21 +123,46 @@ def ensure_state_bucket(bucket: str, region: str) -> None:
     ])
 
 
-def apply_foundation(config: dict[str, str]) -> None:
-    """Initialize and apply ONLY terraform/layers/00-foundation using foundation/terraform.tfstate."""
+def require_github_actions_role(role_name: str) -> None:
+    """Fail fast with clear guidance if the OIDC IAM role has not been created yet."""
+    probe = _run(["aws", "iam", "get-role", "--role-name", role_name], check=False, capture=True)
+    if probe.returncode != 0:
+        raise SetupError(
+            f"IAM role '{role_name}' does not exist yet. Create it first trusting "
+            f"'repo:{DEFAULT_REPO}:environment:{DEFAULT_ENVIRONMENT}' (audience 'sts.amazonaws.com') "
+            "with state-bucket permissions (see docs/setup.md), then re-run this script."
+        )
+
+
+def apply_foundation(config: dict[str, str], *, tf_data_dir: Path | None = None) -> None:
+    """Initialize and apply ONLY terraform/layers/00-foundation using an isolated TF_DATA_DIR."""
+    data_dir = (tf_data_dir if tf_data_dir is not None else DEFAULT_TF_DATA_DIR).expanduser().resolve()
+    data_dir.mkdir(parents=True, exist_ok=True)
+    tf_env = {**os.environ, "TF_DATA_DIR": str(data_dir)}
     with tempfile.TemporaryDirectory(prefix="recovery-test-foundation-") as tmp:
         tfvars = Path(tmp) / "foundation.tfvars.json"
         tfvars.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
         _run([
-            "terraform", f"-chdir={FOUNDATION_DIR}", "init", "-input=false", "-lockfile=readonly",
+            "terraform", f"-chdir={FOUNDATION_DIR}", "init", "-reconfigure", "-input=false", "-lockfile=readonly",
             f"-backend-config=bucket={config['state_bucket_name']}",
             f"-backend-config=region={config['aws_region']}",
             "-backend-config=key=foundation/terraform.tfstate",
-        ])
+        ], env=tf_env)
+        state_list = _run(
+            ["terraform", f"-chdir={FOUNDATION_DIR}", "state", "list"],
+            check=False, capture=True, env=tf_env,
+        )
+        tracked = set(state_list.stdout.splitlines()) if state_list.returncode == 0 else set()
+        if "aws_s3_bucket.state" not in tracked:
+            _run([
+                "terraform", f"-chdir={FOUNDATION_DIR}", "import", "-input=false",
+                f"-var-file={tfvars}",
+                "aws_s3_bucket.state", config["state_bucket_name"],
+            ], env=tf_env)
         _run([
             "terraform", f"-chdir={FOUNDATION_DIR}", "apply", "-input=false",
             f"-var-file={tfvars}",
-        ])
+        ], env=tf_env)
 
 
 def ensure_age_key(key_path: Path) -> str:
@@ -243,6 +278,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         ensure_state_bucket(config["state_bucket_name"], config["aws_region"])
+        require_github_actions_role(config["github_actions_role_name"])
         apply_foundation(config)
         recipient = ensure_age_key(args.age_key_path)
         variables = {

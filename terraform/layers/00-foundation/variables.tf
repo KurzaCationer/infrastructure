@@ -49,3 +49,14 @@ variable "parameter_prefix" {
     error_message = "parameter_prefix must be a single leading-slash segment without a trailing slash."
   }
 }
+
+variable "name_prefix" {
+  description = "Name prefix for IAM policies managed by this foundation layer."
+  type        = string
+  default     = "kurza-infrastructure"
+
+  validation {
+    condition     = can(regex("^[a-z0-9][a-z0-9-]*[a-z0-9]$", var.name_prefix))
+    error_message = "name_prefix must be a valid lowercase hyphenated prefix."
+  }
+}
