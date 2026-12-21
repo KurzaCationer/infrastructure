@@ -4,7 +4,10 @@
     "enabled": true
   },
   "automerge": false,
-  "rebaseWhen": "behind-base-branch",
+  "rebaseWhen": "conflicted",
+  "pin": {
+    "rebaseWhen": "conflicted"
+  },
   "semanticCommits": "enabled",
   "semanticCommitType": "chore",
   "semanticCommitScope": "deps",
@@ -139,6 +142,7 @@
         "patch"
       ],
       "groupName": "workload chart patches",
+      "rebaseWhen": "behind-base-branch",
       "automerge": true
     },
     {
