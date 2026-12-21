@@ -30,7 +30,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: httpd
-          image: busybox:1.37.0
+          image: busybox:1.38.0
           command: ["httpd", "-f", "-p", "8080", "-h", "/www"]
           ports:
             - name: http
