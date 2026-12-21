@@ -38,9 +38,21 @@ The [change selector](../.github/scripts/validation_changes.py) compares GitHub'
 
 Keep the selector and its tests up to date when adding cross-directory dependencies. Manual Validate runs and Graphite queue pushes to `gtmq_*` run the full suite. Deleting a queue branch starts no jobs.
 
+## After a stack merge
+
+Each eligible push to `main` gets its own [production deployment](../.github/workflows/deploy.yml). Check the deployment for each change, even when several PRs land together.
+
+Enable **Automatically delete head branches** in the GitHub repository settings for merged PRs. [Graphite's temporary bases](https://graphite.com/docs/merge-pull-requests#automatic-rebasing) serve a different purpose. A PR can still target one while Graphite moves the stack. Before removing a leftover remote branch, verify the stack has finished, no open PR uses the branch as a head or base, and its tip's file tree is already in `main`'s history. Stop if the tip changes.
+
 ## Dependency updates
 
-[Renovate](../renovate.json) runs on Mondays and can merge ExternalDNS chart patches automatically. Review coupled changes together.
+[Renovate](../renovate.json) schedules ordinary dependency updates for Mondays from 00:00 to 06:00 Amsterdam time. Existing branches can receive new versions and conflict fixes during the week. Vulnerability alerts are exempt from the weekly schedule.
+
+For manually reviewed PRs, including version pins, Renovate rebases on conflicts. ExternalDNS chart patches stay current with `main` so they can merge automatically after checks pass.
+
+If GitHub blocks a reviewed PR because it is behind `main`, wait for any active stack to finish merging. Then tick the PR's [rebase/retry checkbox](https://docs.renovatebot.com/updating-rebasing/#manual-rebasing) once. Save any manual edits first because Renovate regenerates the branch. Review the refreshed diff and wait for the required checks before merging.
+
+Review coupled changes together.
 
 - kube-hetzner, its Packer bundle and the [pinned digest](../images/build.sh)
 - Traefik and Gateway API, Pocket ID and its Terraform provider
