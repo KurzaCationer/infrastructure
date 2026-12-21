@@ -3,7 +3,7 @@ locals {
   effective_parameter_prefix = coalesce(var.parameter_prefix, local.profile_data.parameterPrefix)
   effective_cluster_name     = coalesce(var.cluster_name, local.profile_data.clusterName)
 
-  gateway_api_version    = "v1.6.3"
+  gateway_api_version    = "v1.7.1"
   tailscale_node_version = "1.106.6"
   enabled_architectures  = startswith(var.server_type, "cax") ? ["arm"] : ["x86"]
 
@@ -17,7 +17,7 @@ locals {
 
 module "cluster" {
   source  = "kube-hetzner/kube-hetzner/hcloud"
-  version = "3.3.0"
+  version = "3.4.0"
 
   providers = {
     hcloud = hcloud

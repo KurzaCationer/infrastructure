@@ -24,7 +24,7 @@ jobs:
       (inputs.profile == 'production' && inputs.environment == 'production') ||
       (inputs.profile == 'test-ephemeral' && inputs.environment == 'recovery-test')
     environment: ${{ inputs.environment }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
       contents: read
