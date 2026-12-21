@@ -15,7 +15,6 @@
   "schedule": [
     "* 0-5 * * 1"
   ],
-  "prConcurrentLimit": 2,
   "enabledManagers": [
     "github-actions",
     "terraform",
