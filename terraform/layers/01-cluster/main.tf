@@ -17,7 +17,7 @@ locals {
 
 module "cluster" {
   source  = "kube-hetzner/kube-hetzner/hcloud"
-  version = "3.3.0"
+  version = "3.4.0"
 
   providers = {
     hcloud = hcloud
