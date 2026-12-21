@@ -35,6 +35,15 @@
   "lockFileMaintenance": {
     "enabled": true
   },
+  "customDatasources": {
+    "tailscale-stable": {
+      "defaultRegistryUrlTemplate": "https://pkgs.tailscale.com/stable/?mode=json",
+      "format": "json",
+      "transformTemplates": [
+        "{\"releases\":[{\"version\":TarballsVersion,\"isStable\":true,\"sourceUrl\":\"https://github.com/tailscale/tailscale\",\"changelogUrl\":$join([\"https://github.com/tailscale/tailscale/releases/tag/v\",TarballsVersion])}],\"sourceUrl\":\"https://github.com/tailscale/tailscale\",\"homepage\":\"https://tailscale.com/\"}"
+      ]
+    }
+  },
   "customManagers": [
     {
       "customType": "regex",
@@ -45,8 +54,8 @@
         "tailscale_node_version\\s*=\\s*\"(?<currentValue>\\d+\\.\\d+\\.\\d+)\""
       ],
       "depNameTemplate": "tailscale/tailscale",
-      "datasourceTemplate": "github-releases",
-      "extractVersionTemplate": "^v(?<version>\\d+\\.\\d+\\.\\d+)$"
+      "datasourceTemplate": "custom.tailscale-stable",
+      "versioningTemplate": "semver"
     },
     {
       "customType": "regex",
@@ -70,8 +79,8 @@
         "uses: tailscale/github-action@[^\\n]+\\s+if:[^\\n]+\\s+with:\\s+version:\\s*'(?<currentValue>\\d+\\.\\d+\\.\\d+)'"
       ],
       "depNameTemplate": "tailscale/tailscale",
-      "datasourceTemplate": "github-releases",
-      "extractVersionTemplate": "^v?(?<version>.+)$"
+      "datasourceTemplate": "custom.tailscale-stable",
+      "versioningTemplate": "semver"
     },
     {
       "customType": "regex",
