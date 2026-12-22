@@ -170,15 +170,15 @@ class EncryptionKeyTests(PocketTestCase):
     def test_gh_variable_get_reads_profile_json_and_targets_environment(self):
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(
-                restore_mod.gh_variable_get("owner/repo", "TF_STATE_BUCKET", profile="test-ephemeral"),
+                restore_mod.gh_variable_get("owner/repo", "TF_STATE_BUCKET", profile="recovery-test"),
                 "kurza-recovery-test-tf-state",
             )
             self.assertEqual(
-                restore_mod.gh_variable_get("owner/repo", "AWS_REGION", profile="test-ephemeral"),
+                restore_mod.gh_variable_get("owner/repo", "AWS_REGION", profile="recovery-test"),
                 "eu-central-1",
             )
             self.assertEqual(
-                restore_mod.gh_variable_get("owner/repo", "TS_MAGICDNS_DOMAIN", profile="test-ephemeral"),
+                restore_mod.gh_variable_get("owner/repo", "TS_MAGICDNS_DOMAIN", profile="recovery-test"),
                 "tail293fbc.ts.net",
             )
         with (
@@ -190,7 +190,7 @@ class EncryptionKeyTests(PocketTestCase):
             ) as run,
         ):
             self.assertEqual(
-                restore_mod.gh_variable_get("owner/repo", "ESO_AWS_CREDENTIALS_REVISION", profile="test-ephemeral"),
+                restore_mod.gh_variable_get("owner/repo", "ESO_AWS_CREDENTIALS_REVISION", profile="recovery-test"),
                 "1",
             )
             cmd = run.call_args.args[0]

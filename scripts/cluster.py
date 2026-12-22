@@ -107,7 +107,7 @@ def check(path, profile="production"):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["fetch", "check"])
-    parser.add_argument("--profile", choices=["production", "test-ephemeral"], default="production")
+    parser.add_argument("--profile", choices=["production", "recovery-test"], default="production")
     parser.add_argument("--file", type=Path, default=None)
     args = parser.parse_args()
     default_path = Path(os.getenv("KUBECONFIG_PATH") or default_kubeconfig(args.profile))

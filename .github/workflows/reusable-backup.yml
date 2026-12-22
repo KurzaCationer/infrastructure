@@ -22,7 +22,7 @@ jobs:
   backup:
     if: >-
       (inputs.profile == 'production' && inputs.environment == 'production') ||
-      (inputs.profile == 'test-ephemeral' && inputs.environment == 'recovery-test')
+      (inputs.profile == 'recovery-test' && inputs.environment == 'recovery-test')
     environment: ${{ inputs.environment }}
     runs-on: ubuntu-26.04
     timeout-minutes: 30

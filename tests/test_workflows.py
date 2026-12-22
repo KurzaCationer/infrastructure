@@ -100,7 +100,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(data["concurrency"]["queue"], "max")
         self.assertNotIn("terraform-deploy", str(data))
         for job_name, job in data["jobs"].items():
-            self.assertEqual(job["with"]["profile"], "test-ephemeral", job_name)
+            self.assertEqual(job["with"]["profile"], "recovery-test", job_name)
             self.assertEqual(job["with"]["environment"], "recovery-test", job_name)
             self.assertEqual(job["with"]["target_ref"], "${{ github.sha }}", job_name)
             self.assertEqual(job["with"]["ci_tag"], "tag:test-ci", job_name)
@@ -115,7 +115,7 @@ class WorkflowTests(unittest.TestCase):
                 if job_name == "image":
                     continue
                 self.assertIn("inputs.profile == 'production' && inputs.environment == 'production'", job["if"])
-                self.assertIn("inputs.profile == 'test-ephemeral' && inputs.environment == 'recovery-test'", job["if"])
+                self.assertIn("inputs.profile == 'recovery-test' && inputs.environment == 'recovery-test'", job["if"])
 
     def test_build_only_follows_preflight_and_uses_ssm_oidc(self):
         jobs = workflow("reusable-deploy")["jobs"]

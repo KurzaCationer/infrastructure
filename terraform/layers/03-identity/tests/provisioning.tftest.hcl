@@ -144,19 +144,19 @@ run "reject_null_aws_region" {
   expect_failures = [var.aws_region]
 }
 
-run "test_ephemeral_requires_ci_flag" {
+run "recovery_test_requires_ci_flag" {
   command = plan
   variables {
-    profile = "test-ephemeral"
+    profile = "recovery-test"
   }
-  expect_failures = [var.allow_test_ephemeral_apply]
+  expect_failures = [var.allow_recovery_test_apply]
 }
 
-run "test_ephemeral_profile" {
+run "recovery_test_profile" {
   command = apply
   variables {
-    profile                    = "test-ephemeral"
-    allow_test_ephemeral_apply = true
+    profile                   = "recovery-test"
+    allow_recovery_test_apply = true
   }
 
   override_data {
@@ -179,6 +179,6 @@ run "test_ephemeral_profile" {
       pocketid_client.argocd.callback_urls == tolist(["https://argocd-rebuild.test.ts.net/auth/callback"]) &&
       output.argocd_issuer_url == "https://auth.kurza.click"
     )
-    error_message = "test-ephemeral identity must use the recovery-test SSM prefix, callback URL, and issuer URL."
+    error_message = "recovery-test identity must use the recovery-test SSM prefix, callback URL, and issuer URL."
   }
 }

@@ -300,7 +300,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--repository", default=os.environ.get("REPOSITORY", DEFAULT_REPOSITORY),
                         help="GitHub repository for deployment maintenance.")
-    parser.add_argument("--profile", choices=["production", "test-ephemeral"], default="production",
+    parser.add_argument("--profile", choices=["production", "recovery-test"], default="production",
                         help="Environment profile (default: production).")
     parser.add_argument("--ref", default="main",
                         help="Git ref when dispatching maintenance workflows (default: main).")

@@ -239,7 +239,7 @@ def _resolve_target_revision(repo_root: Path, state_map: dict[tuple[str, str], d
     sha = proc.stdout.strip()
     if proc.returncode == 0 and len(sha) == 40:
         return sha
-    raise RestoreError("Could not resolve a 40-character target_revision SHA for test-ephemeral bootstrap state refresh.")
+    raise RestoreError("Could not resolve a 40-character target_revision SHA for recovery-test bootstrap state refresh.")
 
 
 def refresh_bootstrap_encryption_key_state(
@@ -297,9 +297,9 @@ def refresh_bootstrap_encryption_key_state(
         "TF_LOG_PROVIDER": "OFF",
         "CHECKPOINT_DISABLE": "1",
     }
-    if profile == "test-ephemeral":
+    if profile == "recovery-test":
         existing_bootstrap = read_state("bootstrap", profile=profile)
-        env["TF_VAR_allow_test_ephemeral_apply"] = "true"
+        env["TF_VAR_allow_recovery_test_apply"] = "true"
         env["TF_VAR_target_revision"] = _resolve_target_revision(repo_root, existing_bootstrap)
     refresh_proc = subprocess.run(
         [
@@ -930,7 +930,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--profile",
-        choices=["production", "test-ephemeral"],
+        choices=["production", "recovery-test"],
         default="production",
         help="Environment profile (default: production).",
     )

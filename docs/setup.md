@@ -124,7 +124,7 @@ Configure two GitHub Environments (`production` and `recovery-test`; see [ADR 00
 | `TS_CLIENT_ID`, `TS_AUDIENCE` | Runner federation (rotatable per environment) |
 | `TS_NODE_CLIENT_ID`, `TS_NODE_AUDIENCE` | Node federation (rotatable per environment) |
 
-Non-rotating identifiers (`awsRegion`, `awsAccountId`, `awsIamRole`, `tfStateBucket`, `backupBucket`, `tailscaleMagicDnsDomain`, `pocketBackupAgeRecipient`, domains, Tailscale tags/service, and SSM prefix) live in [`environments/production.json`](../environments/production.json) and [`environments/test-ephemeral.json`](../environments/test-ephemeral.json) and are loaded automatically by `environment_profile.py github-env`.
+Non-rotating identifiers (`awsRegion`, `awsAccountId`, `awsIamRole`, `tfStateBucket`, `backupBucket`, `tailscaleMagicDnsDomain`, `pocketBackupAgeRecipient`, domains, Tailscale tags/service, and SSM prefix) live in [`environments/production.json`](../environments/production.json) and [`environments/recovery-test.json`](../environments/recovery-test.json) and are loaded automatically by `environment_profile.py github-env`.
 
 ### Pre-rehearsal manual checks (Phase 4 leftovers)
 

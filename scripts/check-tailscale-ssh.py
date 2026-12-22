@@ -65,7 +65,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("hostname", help="control_plane_hostname from cluster state")
     parser.add_argument("--ci", action="store_true", help="require the profile CI runner tag")
-    parser.add_argument("--profile", choices=["production", "test-ephemeral"], default="production")
+    parser.add_argument("--profile", choices=["production", "recovery-test"], default="production")
     parser.add_argument("--after-restart", metavar="ID", help="previous tailscaled invocation ID")
     args = parser.parse_args()
     if args.after_restart is not None and not re.fullmatch("[0-9a-f]{32}", args.after_restart):

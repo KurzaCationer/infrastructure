@@ -44,7 +44,7 @@ def build_foundation_config(
     parameter_prefix: str | None = None,
 ) -> dict[str, str]:
     """Build and fail-closed validate 00-foundation variables against production."""
-    profile = ep.load_profile("test-ephemeral")
+    profile = ep.load_profile("recovery-test")
     region = aws_region or profile["awsRegion"]
     prefix = parameter_prefix or profile["parameterPrefix"]
     for label, bucket in (("state_bucket", state_bucket), ("backup_bucket", backup_bucket)):
@@ -53,7 +53,7 @@ def build_foundation_config(
     if not re.fullmatch(r"\d{12}", account_id):
         raise SetupError("account_id must be a 12-digit AWS account ID.")
 
-    ep.validate_test_ephemeral_safety(
+    ep.validate_recovery_test_safety(
         profile,
         env_vars={
             "TF_STATE_BUCKET": state_bucket,
@@ -225,7 +225,7 @@ Next manual steps (never automated by this script):
    - `{prefix}/networking/tailscale-operator-client-id` and `tailscale-operator-client-secret`
 4. Set GitHub Environment `{DEFAULT_ENVIRONMENT}` variables `TS_CLIENT_ID`, `TS_AUDIENCE`,
    `TS_NODE_CLIENT_ID`, `TS_NODE_AUDIENCE`, and secret `POCKET_OPERATOR_IP`.
-5. Paste the public `age` recipient (`{recipient}`) into `environments/test-ephemeral.json` as
+5. Paste the public `age` recipient (`{recipient}`) into `environments/recovery-test.json` as
    `"pocketBackupAgeRecipient"` (keep the private key strictly offline!).
 6. Create the `{DEFAULT_ENVIRONMENT}` GitHub Environment with a required reviewer gate before
    dispatching `.github/workflows/recovery-test.yml`.
@@ -233,7 +233,7 @@ Next manual steps (never automated by this script):
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    profile = ep.load_profile("test-ephemeral")
+    profile = ep.load_profile("recovery-test")
     role_name = str(profile["awsIamRole"]).rsplit("/", 1)[-1]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state-bucket", default=profile["tfStateBucket"])

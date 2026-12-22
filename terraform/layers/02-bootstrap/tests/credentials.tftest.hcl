@@ -145,31 +145,31 @@ run "generated_identity_secrets" {
   }
 }
 
-run "test_ephemeral_requires_ci_flag" {
+run "recovery_test_requires_ci_flag" {
   command = plan
   variables {
-    profile         = "test-ephemeral"
+    profile         = "recovery-test"
     target_revision = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   }
-  expect_failures = [var.allow_test_ephemeral_apply]
+  expect_failures = [var.allow_recovery_test_apply]
 }
 
-run "test_ephemeral_requires_sha_revision" {
+run "recovery_test_requires_sha_revision" {
   command = plan
   variables {
-    profile                    = "test-ephemeral"
-    allow_test_ephemeral_apply = true
-    target_revision            = "main"
+    profile                   = "recovery-test"
+    allow_recovery_test_apply = true
+    target_revision           = "main"
   }
   expect_failures = [var.target_revision]
 }
 
-run "test_ephemeral_profile" {
+run "recovery_test_profile" {
   command = apply
   variables {
-    profile                    = "test-ephemeral"
-    allow_test_ephemeral_apply = true
-    target_revision            = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    profile                   = "recovery-test"
+    allow_recovery_test_apply = true
+    target_revision           = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   }
 
   assert {
@@ -186,6 +186,6 @@ run "test_ephemeral_profile" {
       yamldecode(helm_release.argocd_root.values[0]).applications.infrastructure.source.helm.valuesObject.singleZone == true &&
       yamldecode(helm_release.argocd_root.values[0]).applications.infrastructure.source.helm.valuesObject.probeHost == "test.kurza.click"
     )
-    error_message = "test-ephemeral bootstrap must isolate domains, prefix, namespaces, Tailscale service, and pin targetRevision SHA."
+    error_message = "recovery-test bootstrap must isolate domains, prefix, namespaces, Tailscale service, and pin targetRevision SHA."
   }
 }

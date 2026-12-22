@@ -34,7 +34,7 @@ jobs:
   enrollment:
     if: >-
       (inputs.profile == 'production' && inputs.environment == 'production') ||
-      (inputs.profile == 'test-ephemeral' && inputs.environment == 'recovery-test')
+      (inputs.profile == 'recovery-test' && inputs.environment == 'recovery-test')
     environment: ${{ inputs.environment }}
     runs-on: ubuntu-26.04
     timeout-minutes: 75
@@ -46,7 +46,7 @@ jobs:
       PROFILE: ${{ inputs.profile }}
       REHEARSAL_ENV: ${{ inputs.environment }}
       TF_VAR_profile: ${{ inputs.profile }}
-      TF_VAR_allow_test_ephemeral_apply: ${{ inputs.profile == 'test-ephemeral' && 'true' || 'false' }}
+      TF_VAR_allow_recovery_test_apply: ${{ inputs.profile == 'recovery-test' && 'true' || 'false' }}
       TF_IN_AUTOMATION: 'true'
       CLAIM_UID: ${{ inputs.claim_uid }}
       MAINTENANCE_RUN: ${{ inputs.maintenance_run }}

@@ -86,9 +86,9 @@ def check(operation):
     manual = env["GITHUB_EVENT_NAME"] == "workflow_dispatch"
     rebuild = env.get("REBUILD") == "true"
     owner = env.get("MAINTENANCE_RUN", "")
-    if env.get("PROFILE") == "test-ephemeral":
+    if env.get("PROFILE") == "recovery-test":
         import environment_profile
-        environment_profile.require_ci_apply_authorization("test-ephemeral", env.get("REHEARSAL_ENV", ""), env=env)
+        environment_profile.require_ci_apply_authorization("recovery-test", env.get("REHEARSAL_ENV", ""), env=env)
     elif env["GITHUB_REF"] != "refs/heads/main":
         sys.exit("Use main.")
     if env.get("MODE") and operation not in {"pause", "restrict", "release", "adopt", "reconcile-identity"}:

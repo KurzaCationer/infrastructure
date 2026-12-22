@@ -55,7 +55,7 @@ def default_kubeconfig(profile: str = DEFAULT_PROFILE) -> Path:
 
 
 def tf_data_dir(profile: str, layer: str) -> Path | None:
-    """Keep production .terraform/ untouched when running local commands against test-ephemeral."""
+    """Keep production .terraform/ untouched when running local commands against recovery-test."""
     if profile == "production":
         return None
     return Path.home() / ".terraform-data" / f"recovery-test-{layer}"
@@ -105,7 +105,7 @@ def dispatch_and_watch_enrollment(
     profile: str = DEFAULT_PROFILE,
     ref: str = "main",
 ) -> str:
-    if profile == "test-ephemeral":
+    if profile == "recovery-test":
         if action not in {"pause", "restrict", "release"}:
             raise MaintenanceError(f"Action '{action}' is not supported by recovery-test.yml.")
         return dispatch(
@@ -132,11 +132,11 @@ def maintenance(
         yield owner
     except BaseException:
         print(f"Check maintenance run {owner}. After recovery, resume via "
-              f"{'recovery-test.yml (action=deploy)' if profile == 'test-ephemeral' else 'Deploy'} with "
+              f"{'recovery-test.yml (action=deploy)' if profile == 'recovery-test' else 'Deploy'} with "
               f"maintenance_run={owner}.", file=sys.stderr)
         raise
     else:
-        if profile == "test-ephemeral":
+        if profile == "recovery-test":
             dispatch(repo, "recovery-test.yml", ref=ref, action="deploy", maintenance_run=owner)
         else:
             dispatch(repo, "deploy.yml", maintenance_run=owner)
