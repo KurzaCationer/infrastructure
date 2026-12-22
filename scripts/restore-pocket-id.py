@@ -31,8 +31,9 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from pocket import (
-    APPROVAL_ANNOTATION, approved,
-    MaintenanceError as RestoreError, DEFAULT_REPOSITORY, dispatch_and_watch_enrollment, maintenance,
+    APPROVAL_ANNOTATION, approval_annotation, approved,
+    MaintenanceError as RestoreError, DEFAULT_REPOSITORY, dispatch_and_watch_enrollment,
+    load_local_profile, maintenance, tf_data_dir,
     EXTERNAL_SECRET_NAME,
     DEFAULT_HELPER_IMAGE, DEFAULT_REQUEST_TIMEOUT, DEFAULT_ROLLOUT_TIMEOUT,
     DEPLOYMENT, FORMAT_VERSION, K8S_SECRET_NAME, NAMESPACE, PVC_NAME,
@@ -177,17 +178,29 @@ def get_cluster_state(k: Kubectl) -> dict[str, Any]:
     }
 
 
-def gh_variable_get(repo: str, name: str, required: bool = True) -> str | None:
+def gh_variable_get(repo: str, name: str, required: bool = True, *, profile: str = "production") -> str | None:
     if name in os.environ and os.environ[name].strip():
         return os.environ[name].strip()
+    profile_data = load_local_profile(profile)
+    profile_map = {
+        "TF_STATE_BUCKET": profile_data.get("tfStateBucket"),
+        "AWS_REGION": profile_data.get("awsRegion"),
+        "TS_MAGICDNS_DOMAIN": profile_data.get("tailscaleMagicDnsDomain"),
+        "BACKUP_BUCKET": profile_data.get("backupBucket"),
+        "POCKET_BACKUP_AGE_RECIPIENT": profile_data.get("pocketBackupAgeRecipient"),
+    }
+    if profile_map.get(name):
+        return str(profile_map[name])
     if shutil.which("gh") is None:
         if required:
             raise RestoreError(
                 f"Required command 'gh' not found on PATH (or set {name} in environment)."
             )
         return None
+    env_name = profile_data.get("environment")
+    env_flags = ["--env", str(env_name)] if env_name else []
     proc = subprocess.run(
-        ["gh", "variable", "get", name, "--repo", repo, "--json", "value", "--jq", ".value"],
+        ["gh", "variable", "get", name, "--repo", repo, *env_flags, "--json", "value", "--jq", ".value"],
         capture_output=True,
         text=True,
         check=False,
@@ -195,22 +208,60 @@ def gh_variable_get(repo: str, name: str, required: bool = True) -> str | None:
     if proc.returncode == 0 and proc.stdout.strip():
         return proc.stdout.strip()
     if required:
-        raise RestoreError(f"Could not read GitHub repository variable '{name}' (or set {name} in environment).")
+        raise RestoreError(
+            f"Could not read GitHub environment '{env_name}' variable '{name}' (or set {name} in environment)."
+        )
     return None
+
+
+def _profile_tf_env(profile: str, layer: str) -> dict[str, str]:
+    env = dict(os.environ)
+    data_dir = tf_data_dir(profile, layer)
+    if data_dir is not None:
+        data_dir.mkdir(parents=True, exist_ok=True)
+        env["TF_DATA_DIR"] = str(data_dir)
+    return env
+
+
+def _resolve_target_revision(repo_root: Path, state_map: dict[tuple[str, str], dict[str, Any]] | None = None) -> str:
+    if state_map:
+        rel = state_map.get(("helm_release", "argocd_root"))
+        if rel:
+            for raw_values in rel.get("values") or []:
+                try:
+                    import yaml  # noqa: PLC0415
+                    rev = yaml.safe_load(raw_values)["applications"]["infrastructure"]["source"]["targetRevision"]
+                    if isinstance(rev, str) and len(rev) == 40:
+                        return rev
+                except Exception:  # noqa: BLE001
+                    pass
+    proc = subprocess.run(["git", "-C", str(repo_root), "rev-parse", "HEAD"], capture_output=True, text=True, check=False)
+    sha = proc.stdout.strip()
+    if proc.returncode == 0 and len(sha) == 40:
+        return sha
+    raise RestoreError("Could not resolve a 40-character target_revision SHA for test-ephemeral bootstrap state refresh.")
 
 
 def refresh_bootstrap_encryption_key_state(
     repo_root: Path,
     repo: str,
     backup_encryption_key: str,
+    *,
+    profile: str = "production",
 ) -> None:
     require_tools("terraform")
-    state_bucket = gh_variable_get(repo, "TF_STATE_BUCKET", required=True)
-    aws_region = gh_variable_get(repo, "AWS_REGION", required=True)
-    ts_domain = gh_variable_get(repo, "TS_MAGICDNS_DOMAIN", required=True)
+    if profile == "production":
+        state_bucket = gh_variable_get(repo, "TF_STATE_BUCKET", required=True)
+        aws_region = gh_variable_get(repo, "AWS_REGION", required=True)
+        ts_domain = gh_variable_get(repo, "TS_MAGICDNS_DOMAIN", required=True)
+    else:
+        state_bucket = gh_variable_get(repo, "TF_STATE_BUCKET", required=True, profile=profile)
+        aws_region = gh_variable_get(repo, "AWS_REGION", required=True, profile=profile)
+        ts_domain = gh_variable_get(repo, "TS_MAGICDNS_DOMAIN", required=True, profile=profile)
     assert state_bucket and aws_region and ts_domain
 
     bootstrap_dir = repo_root / "terraform" / "layers" / "02-bootstrap"
+    base_env = _profile_tf_env(profile, "bootstrap")
     print("Refreshing terraform/layers/02-bootstrap encryption key state...", flush=True)
     init_proc = subprocess.run(
         [
@@ -223,6 +274,7 @@ def refresh_bootstrap_encryption_key_state(
             f"-backend-config=bucket={state_bucket}",
             f"-backend-config=region={aws_region}",
         ],
+        env=base_env,
         capture_output=True,
         text=True,
         check=False,
@@ -232,7 +284,8 @@ def refresh_bootstrap_encryption_key_state(
         raise RestoreError(f"terraform/layers/02-bootstrap init failed: {err}")
 
     env = {
-        **os.environ,
+        **base_env,
+        "TF_VAR_profile": profile,
         "TF_VAR_state_bucket": state_bucket,
         "TF_VAR_aws_region": aws_region,
         "TF_VAR_tailscale_magicdns_domain": ts_domain,
@@ -244,6 +297,10 @@ def refresh_bootstrap_encryption_key_state(
         "TF_LOG_PROVIDER": "OFF",
         "CHECKPOINT_DISABLE": "1",
     }
+    if profile == "test-ephemeral":
+        existing_bootstrap = read_state("bootstrap", profile=profile)
+        env["TF_VAR_allow_test_ephemeral_apply"] = "true"
+        env["TF_VAR_target_revision"] = _resolve_target_revision(repo_root, existing_bootstrap)
     refresh_proc = subprocess.run(
         [
             "terraform",
@@ -264,7 +321,7 @@ def refresh_bootstrap_encryption_key_state(
         err = refresh_proc.stderr.strip().replace(backup_encryption_key, "[redacted]")
         raise RestoreError(f"terraform/layers/02-bootstrap refresh failed: {err}")
 
-    bootstrap_state = read_state("bootstrap")
+    bootstrap_state = read_state("bootstrap") if profile == "production" else read_state("bootstrap", profile=profile)
     key_record = bootstrap_state.get(("aws_ssm_parameter", "pocket_id_encryption"))
     if not key_record or key_record.get("value") != backup_encryption_key:
         raise RestoreError(
@@ -281,6 +338,8 @@ def reconcile_encryption_key(
     backup_key_sha256: str,
     work_dir: Path,
     repo_root: Path | None = None,
+    *,
+    profile: str = "production",
 ) -> None:
     if cluster_state["current_encryption_key_sha256"] == backup_key_sha256:
         print("Cluster encryption-key already matches backup.", flush=True)
@@ -296,7 +355,11 @@ def reconcile_encryption_key(
     if key_bytes < 1 or key_bytes > 4096:
         raise RestoreError(f"Backup encryption key byte length {key_bytes} exceeds SSM Standard tier limit.")
 
-    aws_region = gh_variable_get(repo, "AWS_REGION", required=True)
+    aws_region = (
+        gh_variable_get(repo, "AWS_REGION", required=True)
+        if profile == "production"
+        else gh_variable_get(repo, "AWS_REGION", required=True, profile=profile)
+    )
     assert aws_region
 
     banner(
@@ -353,11 +416,19 @@ def reconcile_encryption_key(
             synced_api_key = read_k8s_secret_value(sec, "api-key")
             if synced_key and synced_api_key and sha256_bytes(synced_key.encode("utf-8")) == backup_key_sha256:
                 print("Verified Secret/pocket-id now contains the matching encryption-key.", flush=True)
-                refresh_bootstrap_encryption_key_state(
-                    repo_root or Path(__file__).resolve().parents[1],
-                    repo,
-                    backup_encryption_key,
-                )
+                if profile == "production":
+                    refresh_bootstrap_encryption_key_state(
+                        repo_root or Path(__file__).resolve().parents[1],
+                        repo,
+                        backup_encryption_key,
+                    )
+                else:
+                    refresh_bootstrap_encryption_key_state(
+                        repo_root or Path(__file__).resolve().parents[1],
+                        repo,
+                        backup_encryption_key,
+                        profile=profile,
+                    )
                 return
         time.sleep(3)
 
@@ -635,13 +706,19 @@ def reconcile_identity_for_fresh_rebuild(
     *,
     secret_payload: dict[str, Any] | None = None,
     resume_mode: bool = False,
+    profile: str = "production",
 ) -> None:
     require_tools("terraform", "gh")
-    state_bucket = gh_variable_get(repo, "TF_STATE_BUCKET", required=True)
-    aws_region = gh_variable_get(repo, "AWS_REGION", required=True)
+    if profile == "production":
+        state_bucket = gh_variable_get(repo, "TF_STATE_BUCKET", required=True)
+        aws_region = gh_variable_get(repo, "AWS_REGION", required=True)
+    else:
+        state_bucket = gh_variable_get(repo, "TF_STATE_BUCKET", required=True, profile=profile)
+        aws_region = gh_variable_get(repo, "AWS_REGION", required=True, profile=profile)
     assert state_bucket and aws_region
 
     identity_dir = repo_root / "terraform" / "layers" / "03-identity"
+    tf_env = _profile_tf_env(profile, "identity")
     print("Checking terraform/layers/03-identity remote state...", flush=True)
     init_proc = subprocess.run(
         [
@@ -654,6 +731,7 @@ def reconcile_identity_for_fresh_rebuild(
             f"-backend-config=bucket={state_bucket}",
             f"-backend-config=region={aws_region}",
         ],
+        env=tf_env,
         capture_output=True,
         text=True,
         check=False,
@@ -726,30 +804,47 @@ def check(ok: bool, label: str) -> None:
     print("PASS - " + label, flush=True)
 
 
-def read_state(layer: str) -> dict:
+def read_state(layer: str, *, profile: str = "production", init_backend: bool = False) -> dict:
     layer_dirs = {
         "cluster": "01-cluster",
         "bootstrap": "02-bootstrap",
         "identity": "03-identity",
     }
     root = Path(__file__).resolve().parents[1]
+    env = {**_profile_tf_env(profile, layer), "TF_LOG": "OFF", "CHECKPOINT_DISABLE": "1"}
+    layer_dir = root / "terraform" / "layers" / layer_dirs[layer]
+    if init_backend:
+        profile_data = load_local_profile(profile)
+        init = subprocess.run(
+            [
+                "terraform", f"-chdir={layer_dir}", "init", "-reconfigure",
+                "-input=false", "-lockfile=readonly",
+                f"-backend-config=bucket={profile_data['tfStateBucket']}",
+                f"-backend-config=region={profile_data['awsRegion']}",
+            ],
+            capture_output=True, timeout=60, check=False, env=env,
+        )
+        check(init.returncode == 0, layer + " backend initialized")
     result = subprocess.run(
-        ["terraform", f"-chdir={root / 'terraform' / 'layers' / layer_dirs[layer]}", "state", "pull"],
-        capture_output=True, timeout=60, check=False,
-        env={**os.environ, "TF_LOG": "OFF", "CHECKPOINT_DISABLE": "1"},
+        ["terraform", f"-chdir={layer_dir}", "state", "pull"],
+        capture_output=True, timeout=60, check=False, env=env,
     )
     check(result.returncode == 0 and result.stdout.strip(), layer + " state readable")
     return state_managed_map(result.stdout)
 
 
-def compare_identity(manifest: dict, payload: dict, dbs: list[dict]) -> None:
-    bootstrap = read_state("bootstrap")
-    identity = read_state("identity")
+def compare_identity(manifest: dict, payload: dict, dbs: list[dict], *, profile: str = "production") -> None:
+    if profile == "production":
+        bootstrap = read_state("bootstrap")
+        identity = read_state("identity")
+    else:
+        bootstrap = read_state("bootstrap", profile=profile, init_backend=True)
+        identity = read_state("identity", profile=profile, init_backend=True)
     for label in check_identity_state(manifest, payload, dbs, bootstrap, identity):
         print("PASS - " + label, flush=True)
 
 
-def verify_only(archive: Path, identity_file: Path | None = None) -> None:
+def verify_only(archive: Path, identity_file: Path | None = None, *, profile: str = "production") -> None:
     require_tools("age", "terraform")
     if not archive.is_file() or any((parent / ".git").exists() for parent in archive.parents):
         raise RestoreError("Choose an existing encrypted archive outside Git.")
@@ -758,7 +853,10 @@ def verify_only(archive: Path, identity_file: Path | None = None) -> None:
         folder = Path(tmp)
         manifest, payload, _, dbs = decrypt_and_validate_backup(archive, folder, identity_file=identity_file)
         try:
-            compare_identity(manifest, payload, dbs)
+            if profile == "production":
+                compare_identity(manifest, payload, dbs)
+            else:
+                compare_identity(manifest, payload, dbs, profile=profile)
         except (KeyError, TypeError, json.JSONDecodeError, subprocess.TimeoutExpired) as exc:
             raise RestoreError("Could not verify the expected bootstrap and identity state records.") from exc
     check(not folder.exists() and digest == sha256_file(archive),
@@ -781,21 +879,21 @@ def check_claim(pvc: dict[str, Any] | None, expected_uid: str) -> None:
         raise RestoreError("Pocket ID claim must be bound.")
 
 
-def restrict_access(k: Kubectl, repo: str, uid: str, owner: str = "") -> None:
+def restrict_access(k: Kubectl, repo: str, uid: str, owner: str = "", *, profile: str = "production", ref: str = "main") -> None:
     # The workflow verifies the Cloudflare rule and tests both URLs from the runner.
-    dispatch_and_watch_enrollment(repo, action="restrict", claim_uid=uid, maintenance_run=owner)
+    dispatch_and_watch_enrollment(repo, action="restrict", claim_uid=uid, maintenance_run=owner, profile=profile, ref=ref)
     claim = k.json("-n", NAMESPACE, "get", "pvc", PVC_NAME)
     check_claim(claim, uid)
-    if (claim["metadata"].get("annotations") or {}).get(APPROVAL_ANNOTATION):
+    if (claim["metadata"].get("annotations") or {}).get(approval_annotation(profile)):
         raise RestoreError("PVC approval still present after restrict workflow.")
 
 
-def publish(k: Kubectl, repo: str, uid: str, action: str = "release", owner: str = "") -> None:
+def publish(k: Kubectl, repo: str, uid: str, action: str = "release", owner: str = "", *, profile: str = "production", ref: str = "main") -> None:
     check_claim(k.json("-n", NAMESPACE, "get", "pvc", PVC_NAME), uid)
-    dispatch_and_watch_enrollment(repo, action=action, claim_uid=uid, maintenance_run=owner)
+    dispatch_and_watch_enrollment(repo, action=action, claim_uid=uid, maintenance_run=owner, profile=profile, ref=ref)
     claim = k.json("-n", NAMESPACE, "get", "pvc", PVC_NAME)
     check_claim(claim, uid)
-    if not approved(claim):
+    if not approved(claim, annotation=approval_annotation(profile)):
         raise RestoreError("Workflow finished without approving the selected claim.")
 
 
@@ -829,6 +927,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--repository",
         default=os.environ.get("REPOSITORY", DEFAULT_REPOSITORY),
         help=f"GitHub repository for enrollment workflow and variables (default: {DEFAULT_REPOSITORY}).",
+    )
+    parser.add_argument(
+        "--profile",
+        choices=["production", "test-ephemeral"],
+        default="production",
+        help="Environment profile (default: production).",
+    )
+    parser.add_argument(
+        "--ref",
+        default="main",
+        help="Git ref when dispatching enrollment/deploy workflows (default: main).",
     )
     access = parser.add_mutually_exclusive_group()
     access.add_argument("--verify-only", action="store_true", help="Check locally against Terraform state without cluster access.")
@@ -883,29 +992,30 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     identity_file = args.identity.expanduser().resolve() if args.identity else None
     if args.verify_only:
-        verify_only(Path(args.backup_file).expanduser().resolve(), identity_file=identity_file)
+        verify_only(Path(args.backup_file).expanduser().resolve(), identity_file=identity_file, profile=args.profile)
         return 0
     repo_root = Path(__file__).resolve().parents[1]
     require_tools("kubectl", "gh")
-    kubeconfig = resolve_kubeconfig(args.kubeconfig, repo_root)
+    kubeconfig = resolve_kubeconfig(args.kubeconfig, repo_root, profile=args.profile)
     k = Kubectl(kubeconfig, request_timeout=args.request_timeout)
+    annotation = approval_annotation(args.profile)
 
     if args.resume_identity:
         claim = k.json("-n", NAMESPACE, "get", "pvc", PVC_NAME)
         uid = (claim or {}).get("metadata", {}).get("uid", "")
         check_claim(claim, uid)
-        if approved(claim):
+        if approved(claim, annotation=annotation):
             raise RestoreError("Claim already approved. Resume is for interrupted, restricted restores only.")
         banner("RESUME IDENTITY ONLY", f"Kubeconfig: {kubeconfig}", f"Target PVC UID: {uid}",
                "The database, encryption key and volume will not be restored again.")
         if input("Type 'resume' to restrict access and reconcile identity: ").strip() != "resume":
             raise RestoreError("Cancelled by operator.")
-        with maintenance(args.repository, uid, args.maintenance_run) as owner:
-            restrict_access(k, args.repository, uid, owner)
+        with maintenance(args.repository, uid, args.maintenance_run, profile=args.profile, ref=args.ref) as owner:
+            restrict_access(k, args.repository, uid, owner, profile=args.profile, ref=args.ref)
             k.run("-n", NAMESPACE, "exec", f"deploy/{DEPLOYMENT}", "--", "/app/pocket-id", "healthcheck")
-            reconcile_identity_for_fresh_rebuild(k, repo_root, args.repository, [], resume_mode=True)
+            reconcile_identity_for_fresh_rebuild(k, repo_root, args.repository, [], resume_mode=True, profile=args.profile)
             if should_release(args):
-                publish(k, args.repository, uid, owner=owner)
+                publish(k, args.repository, uid, owner=owner, profile=args.profile, ref=args.ref)
                 print("Identity reconciliation complete. Public access enabled.")
             else:
                 print("Access restricted. Run restore-pocket-id.py --release-only when ready to provision SSO.")
@@ -920,10 +1030,10 @@ def main(argv: list[str] | None = None) -> int:
         if input(f"Type '{action}' to {action} access for this claim: ").strip() != action:
             raise RestoreError("Cancelled by operator.")
         if args.restrict_only:
-            restrict_access(k, args.repository, uid)
+            restrict_access(k, args.repository, uid, profile=args.profile, ref=args.ref)
             print("Public access restricted.")
         else:
-            publish(k, args.repository, uid, action)
+            publish(k, args.repository, uid, action, profile=args.profile, ref=args.ref)
             print("Public access approved. No backup was restored.")
         return 0
 
@@ -972,13 +1082,13 @@ def main(argv: list[str] | None = None) -> int:
             if confirmation != "restore":
                 raise RestoreError("Restore cancelled by operator.")
 
-        with maintenance(args.repository, uid) as owner:
+        with maintenance(args.repository, uid, profile=args.profile, ref=args.ref) as owner:
             current = get_cluster_state(k)
             check_claim(current["pvc"], uid)
             if current["current_encryption_key_sha256"] != cluster_state["current_encryption_key_sha256"]:
                 raise RestoreError("Encryption key changed while waiting for maintenance.")
             cluster_state = current
-            restrict_access(k, args.repository, uid, owner)
+            restrict_access(k, args.repository, uid, owner, profile=args.profile, ref=args.ref)
 
             with quiesce_pocket_id(k, rollout_timeout=args.rollout_timeout) as progress:
                 check_claim(k.json("-n", NAMESPACE, "get", "pvc", PVC_NAME), uid)
@@ -992,6 +1102,7 @@ def main(argv: list[str] | None = None) -> int:
                         backup_key_sha256=backup_key_sha256,
                         work_dir=work_dir,
                         repo_root=repo_root,
+                        profile=args.profile,
                     )
                     progress.safe_to_resume = False
                     result = k.run("-n", NAMESPACE, "exec", pod, "--", "sh", "-c", INSTALL_DATA)
@@ -1010,11 +1121,12 @@ def main(argv: list[str] | None = None) -> int:
                     sqlite_dbs=sqlite_dbs,
                     secret_payload=secret_payload,
                     resume_mode=False,
+                    profile=args.profile,
                 )
 
             released = should_release(args)
             if released:
-                publish(k, args.repository, uid, owner=owner)
+                publish(k, args.repository, uid, owner=owner, profile=args.profile, ref=args.ref)
 
         banner(
             "RESTORE COMPLETE",

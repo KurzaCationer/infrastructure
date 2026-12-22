@@ -133,6 +133,20 @@ class MaintenanceTests(PocketTestCase):
                 dispatch.assert_not_called()
             dispatch.assert_called_once_with("repo", "deploy.yml", maintenance_run="123")
 
+    def test_test_ephemeral_dispatches_recovery_test_workflow_and_annotation(self):
+        self.assertEqual(pocket.approval_annotation("test-ephemeral"), "infrastructure.kurza.click/enrolled-uid")
+        pvc = {"metadata": {"uid": "abc", "annotations": {"infrastructure.kurza.click/enrolled-uid": "abc"}},
+               "status": {"phase": "Bound"}}
+        self.assertTrue(pocket.approved(pvc, annotation=pocket.approval_annotation("test-ephemeral")))
+        self.assertFalse(pocket.approved(pvc))
+        with patch.object(pocket, "dispatch", return_value="202") as dispatch:
+            with pocket.maintenance("repo", "abc", profile="test-ephemeral", ref="feat/x") as owner:
+                self.assertEqual(owner, "202")
+            self.assertEqual([c.args + (c.kwargs,) for c in dispatch.call_args_list], [
+                ("repo", "recovery-test.yml", {"ref": "feat/x", "action": "enroll-pause", "claim_uid": "abc", "maintenance_run": ""}),
+                ("repo", "recovery-test.yml", {"ref": "feat/x", "action": "deploy", "maintenance_run": "202"}),
+            ])
+
 
 if __name__ == "__main__":
     unittest.main()
