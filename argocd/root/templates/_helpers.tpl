@@ -2,7 +2,7 @@
 Backward-compatible production fallbacks used ONLY while Argo CD renders
 argocd/root with the legacy 4-key valuesObject (publicIPv4,
 encryptionKeyParameterName, apiKeyParameterName, argocdUrl) during migration.
-Always gate on hasKey so empty lists/maps passed by test-ephemeral are never
+Always gate on hasKey so empty lists/maps passed by recovery-test are never
 overwritten or deep-merged.
 */ -}}
 

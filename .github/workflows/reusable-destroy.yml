@@ -33,7 +33,7 @@ jobs:
   destroy:
     if: >-
       ((inputs.profile == 'production' && inputs.environment == 'production') ||
-       (inputs.profile == 'test-ephemeral' && inputs.environment == 'recovery-test')) &&
+       (inputs.profile == 'recovery-test' && inputs.environment == 'recovery-test')) &&
       inputs.confirmation == 'destroy' &&
       (inputs.recovery == 'verified' || inputs.recovery == 'retire')
     environment: ${{ inputs.environment }}
@@ -47,7 +47,7 @@ jobs:
       PROFILE: ${{ inputs.profile }}
       REHEARSAL_ENV: ${{ inputs.environment }}
       TF_VAR_profile: ${{ inputs.profile }}
-      TF_VAR_allow_test_ephemeral_apply: ${{ inputs.profile == 'test-ephemeral' && 'true' || 'false' }}
+      TF_VAR_allow_recovery_test_apply: ${{ inputs.profile == 'recovery-test' && 'true' || 'false' }}
       TF_IN_AUTOMATION: 'true'
       TF_VAR_eso_aws_credentials_revision: ${{ vars.ESO_AWS_CREDENTIALS_REVISION || '1' }}
       CONFIRMATION: ${{ inputs.confirmation }}

@@ -42,13 +42,13 @@
     },
     "profile": {
       "type": "string",
-      "enum": ["production", "test-ephemeral"],
+      "enum": ["production", "recovery-test"],
       "description": "Profile identifier used by workflows and Terraform layers."
     },
     "environment": {
       "type": "string",
       "enum": ["production", "recovery-test"],
-      "description": "Paired GitHub Environment name (strictly production->production, test-ephemeral->recovery-test)."
+      "description": "Paired GitHub Environment name (strictly production->production, recovery-test->recovery-test)."
     },
     "repoUrl": {
       "type": "string",
@@ -57,7 +57,7 @@
     },
     "targetRevision": {
       "type": ["string", "null"],
-      "description": "Git revision tracked by Argo CD (must be null or a 40-char commit SHA for test-ephemeral).",
+      "description": "Git revision tracked by Argo CD (must be null or a 40-char commit SHA for recovery-test).",
       "pattern": "^([0-9a-f]{40}|.+)$"
     },
     "awsRegion": {

@@ -18,7 +18,7 @@ class ValidationChangesTests(unittest.TestCase):
             "argocd/charts/pocket-id/pocket-host.txt": {"bootstrap", "manifests", "render"},
         }.items():
             self.assertEqual(checks_for(path), expected, path)
-        for profile in ("production", "test-ephemeral"):
+        for profile in ("production", "recovery-test"):
             self.assertEqual(checks_for(f"environments/{profile}.json"), ALL - {"foundation"})
 
     def test_render_dependencies_and_python_only_changes(self):

@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import Any
 
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_PROFILE = "production"
 DEFAULT_REPOSITORY = "KurzaCationer/infrastructure"
 NAMESPACE = "pocket-id"
 DEPLOYMENT = "pocket-id"
@@ -37,25 +39,52 @@ SQLITE_HEADER = b"SQLite format 3\x00"
 APPROVAL_ANNOTATION = "infrastructure.kurza.nl/enrolled-uid"
 
 
-def approved(pvc):
+def load_local_profile(profile: str = DEFAULT_PROFILE) -> dict[str, Any]:
+    """Load non-secret settings from environments/<profile>.json without touching GitHub vars."""
+    scripts_dir = str(REPO_ROOT / ".github" / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import environment_profile as ep  # noqa: PLC0415
+
+    return ep.load_profile(profile)
+
+
+def default_kubeconfig(profile: str = DEFAULT_PROFILE) -> Path:
+    data = load_local_profile(profile)
+    return Path.home() / ".kube" / f"{data['clusterName']}.yaml"
+
+
+def tf_data_dir(profile: str, layer: str) -> Path | None:
+    """Keep production .terraform/ untouched when running local commands against recovery-test."""
+    if profile == "production":
+        return None
+    return Path.home() / ".terraform-data" / f"recovery-test-{layer}"
+
+
+def approval_annotation(profile: str = DEFAULT_PROFILE) -> str:
+    return str(load_local_profile(profile)["enrollmentAnnotation"])
+
+
+def approved(pvc, annotation: str | None = None):
     metadata = pvc.get("metadata", {})
     uid = metadata.get("uid")
+    key = annotation or APPROVAL_ANNOTATION
     return (bool(uid) and not metadata.get("deletionTimestamp")
             and pvc.get("status", {}).get("phase") == "Bound"
-            and (metadata.get("annotations") or {}).get(APPROVAL_ANNOTATION) == uid)
+            and (metadata.get("annotations") or {}).get(key) == uid)
 
 
 class MaintenanceError(RuntimeError):
     """Raised when a backup step fails safely."""
 
 
-def dispatch(repo: str, workflow: str, **inputs: str) -> str:
+def dispatch(repo: str, workflow: str, *, ref: str = "main", **inputs: str) -> str:
     """Watch exactly the run returned by GitHub. Never retry an ambiguous dispatch."""
     command = [
         "gh", "api", "--method", "POST", f"repos/{repo}/actions/workflows/{workflow}/dispatches",
         "-H", "X-GitHub-Api-Version: 2026-03-10", "--input", "-", "--jq", ".workflow_run_id",
     ]
-    result = subprocess.run(command, input=json.dumps({"ref": "main", "inputs": inputs}),
+    result = subprocess.run(command, input=json.dumps({"ref": ref, "inputs": inputs}),
                             capture_output=True, text=True)
     run_id = result.stdout.strip()
     if result.returncode or not run_id.isdecimal():
@@ -67,24 +96,50 @@ def dispatch(repo: str, workflow: str, **inputs: str) -> str:
     return run_id
 
 
-def dispatch_and_watch_enrollment(repo: str, action: str, claim_uid: str, maintenance_run: str = "") -> str:
+def dispatch_and_watch_enrollment(
+    repo: str,
+    action: str,
+    claim_uid: str,
+    maintenance_run: str = "",
+    *,
+    profile: str = DEFAULT_PROFILE,
+    ref: str = "main",
+) -> str:
+    if profile == "recovery-test":
+        if action not in {"pause", "restrict", "release"}:
+            raise MaintenanceError(f"Action '{action}' is not supported by recovery-test.yml.")
+        return dispatch(
+            repo, "recovery-test.yml", ref=ref,
+            action=f"enroll-{action}", claim_uid=claim_uid, maintenance_run=maintenance_run,
+        )
     return dispatch(repo, "pocket-id-enrollment.yml", action=action, claim_uid=claim_uid,
                     maintenance_run=maintenance_run)
 
 
 @contextlib.contextmanager
-def maintenance(repo: str, uid: str, existing: str = ""):
+def maintenance(
+    repo: str,
+    uid: str,
+    existing: str = "",
+    *,
+    profile: str = DEFAULT_PROFILE,
+    ref: str = "main",
+):
     # A resumed restore validates the owner and UID in its first restrict dispatch.
-    owner = existing or dispatch_and_watch_enrollment(repo, "pause", uid)
+    owner = existing or dispatch_and_watch_enrollment(repo, "pause", uid, profile=profile, ref=ref)
     print(f"Maintenance run {owner}. Keep this ID for recovery.", flush=True)
     try:
         yield owner
     except BaseException:
-        print(f"Check maintenance run {owner}. After recovery, resume via Deploy with "
+        print(f"Check maintenance run {owner}. After recovery, resume via "
+              f"{'recovery-test.yml (action=deploy)' if profile == 'recovery-test' else 'Deploy'} with "
               f"maintenance_run={owner}.", file=sys.stderr)
         raise
     else:
-        dispatch(repo, "deploy.yml", maintenance_run=owner)
+        if profile == "recovery-test":
+            dispatch(repo, "recovery-test.yml", ref=ref, action="deploy", maintenance_run=owner)
+        else:
+            dispatch(repo, "deploy.yml", maintenance_run=owner)
 
 
 def banner(title: str, *lines: str) -> None:
@@ -165,16 +220,24 @@ def require_tools(*tools: str) -> None:
         raise MaintenanceError(f"Required command(s) not found on PATH: {', '.join(missing)}")
 
 
-def resolve_kubeconfig(explicit: str | None, repo_root: Path) -> Path:
+def resolve_kubeconfig(
+    explicit: str | None,
+    repo_root: Path,
+    *,
+    profile: str = DEFAULT_PROFILE,
+) -> Path:
     raw = explicit or os.environ.get("KUBECONFIG") or os.environ.get("KUBECONFIG_PATH")
-    path = Path(raw).expanduser() if raw else Path.home() / ".kube" / "kurza-infrastructure.yaml"
+    path = Path(raw).expanduser() if raw else default_kubeconfig(profile)
     if path.is_file() and path.stat().st_size > 0:
         return path
 
     if explicit or os.environ.get("KUBECONFIG"):
         raise MaintenanceError(f"Kubeconfig does not exist or is empty: {path}")
 
-    result = subprocess.run([sys.executable, str(repo_root / "scripts" / "cluster.py"), "fetch", "--file", str(path)])
+    result = subprocess.run([
+        sys.executable, str(repo_root / "scripts" / "cluster.py"),
+        "fetch", "--profile", profile, "--file", str(path),
+    ])
     if result.returncode or not path.is_file() or path.stat().st_size == 0:
         raise MaintenanceError(f"Failed to retrieve kubeconfig at {path}")
     return path

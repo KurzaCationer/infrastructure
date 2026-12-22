@@ -15,7 +15,7 @@ ENVIRONMENTS_DIR = REPO_ROOT / "environments"
 
 ALLOWED_PAIRS = {
     "production": "production",
-    "test-ephemeral": "recovery-test",
+    "recovery-test": "recovery-test",
 }
 
 PROD_AWS_RESOURCE_NAMES = frozenset({
@@ -155,7 +155,7 @@ def validate_profile_schema(data: Mapping[str, object], *, expected_profile: str
         raise ProfileError(f"{profile}: 'repoUrl' must start with https://github.com/.")
 
     target_revision = data["targetRevision"]
-    if profile == "test-ephemeral":
+    if profile == "recovery-test":
         if target_revision is not None and not (isinstance(target_revision, str) and SHA40_RE.fullmatch(target_revision)):
             raise ProfileError(f"{profile}: 'targetRevision' must be null or a 40-char commit SHA.")
     elif not isinstance(target_revision, str) or not target_revision.strip():
@@ -305,14 +305,14 @@ def _collect_zones(profile_data: Mapping[str, object]) -> list[str]:
     return zones
 
 
-def validate_test_ephemeral_safety(
+def validate_recovery_test_safety(
     candidate: Mapping[str, object],
     *,
     production: Mapping[str, object] | None = None,
     env_vars: Mapping[str, str] | None = None,
 ) -> None:
-    """Fail closed if a test-ephemeral profile or its runtime env vars collide with production."""
-    validate_profile_schema(candidate, expected_profile="test-ephemeral")
+    """Fail closed if a recovery-test profile or its runtime env vars collide with production."""
+    validate_profile_schema(candidate, expected_profile="recovery-test")
     prod = production if production is not None else load_profile("production")
 
     collisions: list[str] = []
@@ -402,7 +402,7 @@ def validate_test_ephemeral_safety(
             collisions.append("env TF_STATE_BUCKET and BACKUP_BUCKET must be distinct buckets")
 
     if collisions:
-        raise ProfileError("test-ephemeral isolation check failed: " + "; ".join(collisions))
+        raise ProfileError("recovery-test isolation check failed: " + "; ".join(collisions))
 
 
 def require_ci_apply_authorization(
@@ -415,13 +415,13 @@ def require_ci_apply_authorization(
     validate_pair(profile, environment)
     runtime_env = env if env is not None else os.environ
     data = load_profile(profile)
-    if profile == "test-ephemeral":
+    if profile == "recovery-test":
         if runtime_env.get("GITHUB_ACTIONS") != "true" or runtime_env.get("REHEARSAL_ENV") != "recovery-test":
             raise ProfileError(
-                "Applying 'test-ephemeral' is restricted to GitHub Actions environment 'recovery-test' "
+                "Applying 'recovery-test' is restricted to GitHub Actions environment 'recovery-test' "
                 "(requires GITHUB_ACTIONS=true and REHEARSAL_ENV=recovery-test)."
             )
-        validate_test_ephemeral_safety(data, env_vars=runtime_env)
+        validate_recovery_test_safety(data, env_vars=runtime_env)
     return data
 
 
@@ -453,7 +453,7 @@ def format_github_env(
     }
     if data["pocketBackupAgeRecipient"] is not None:
         env_out["POCKET_BACKUP_AGE_RECIPIENT"] = str(data["pocketBackupAgeRecipient"])
-    if data["profile"] == "test-ephemeral" and revision:
+    if data["profile"] == "recovery-test" and revision:
         env_out["TF_VAR_target_revision"] = revision
     return env_out
 
@@ -462,7 +462,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Validate environment profile and isolation guards.")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_val = sub.add_parser("validate", help="Validate profile schema and (for test-ephemeral) anti-prod guards.")
+    p_val = sub.add_parser("validate", help="Validate profile schema and (for recovery-test) anti-prod guards.")
     p_val.add_argument("--profile", required=True, choices=sorted(ALLOWED_PAIRS))
     p_val.add_argument("--environment", required=True)
     p_val.add_argument("--check-env", action="store_true", help="Also check runtime env vars for production collisions.")
@@ -487,8 +487,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "validate":
             validate_pair(args.profile, args.environment)
             data = load_profile(args.profile)
-            if args.profile == "test-ephemeral":
-                validate_test_ephemeral_safety(data, env_vars=os.environ if args.check_env else None)
+            if args.profile == "recovery-test":
+                validate_recovery_test_safety(data, env_vars=os.environ if args.check_env else None)
             print(f"OK: profile={args.profile} environment={args.environment}")
             return 0
         if args.command == "authorize-apply":
@@ -501,8 +501,8 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 validate_pair(args.profile, args.environment)
                 data = load_profile(args.profile)
-                if args.profile == "test-ephemeral":
-                    validate_test_ephemeral_safety(data, env_vars=os.environ)
+                if args.profile == "recovery-test":
+                    validate_recovery_test_safety(data, env_vars=os.environ)
             if args.expected_ci_tag and data["tailscale"]["ciTag"] != args.expected_ci_tag:
                 raise ProfileError("ci_tag input does not match profile tailscale.ciTag")
             entries = format_github_env(data, revision=args.revision or None)

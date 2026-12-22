@@ -834,7 +834,7 @@ def _prune_eso_key(keys: list[dict[str, Any]], prune_old: str) -> None:
     print(f"Deactivated and deleted old key ending in ...{prune_old[-4:]}.")
 
 
-def rotate_eso_key(repo: str, *, prune_old: str | None = None, interactive: bool = False) -> None:
+def rotate_eso_key(repo: str, *, env_name: str = "production", prune_old: str | None = None, interactive: bool = False) -> None:
     require_account()
     keys = json.loads(subprocess.check_output(
         ["aws", "iam", "list-access-keys", "--user-name", ESO_USER, "--output", "json"],
@@ -853,8 +853,9 @@ def rotate_eso_key(repo: str, *, prune_old: str | None = None, interactive: bool
         )
 
     old_ids = [k["AccessKeyId"] for k in keys]
+    env_flags = ["--env", env_name] if env_name else []
     rev_raw = subprocess.run(
-        ["gh", "variable", "get", ESO_REVISION_VAR, "--repo", repo, "--json", "value", "--jq", ".value"],
+        ["gh", "variable", "get", ESO_REVISION_VAR, "--repo", repo, *env_flags, "--json", "value", "--jq", ".value"],
         capture_output=True, text=True, check=False,
     )
     current_rev = int(rev_raw.stdout.strip()) if rev_raw.returncode == 0 and rev_raw.stdout.strip().isdecimal() else 0
@@ -869,15 +870,15 @@ def rotate_eso_key(repo: str, *, prune_old: str | None = None, interactive: bool
     secret_key = created["SecretAccessKey"]
 
     subprocess.run(
-        ["gh", "secret", "set", "ESO_AWS_ACCESS_KEY_ID", "--repo", repo],
+        ["gh", "secret", "set", "ESO_AWS_ACCESS_KEY_ID", "--repo", repo, *env_flags],
         input=key_id.encode("utf-8"), check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     subprocess.run(
-        ["gh", "secret", "set", "ESO_AWS_SECRET_ACCESS_KEY", "--repo", repo],
+        ["gh", "secret", "set", "ESO_AWS_SECRET_ACCESS_KEY", "--repo", repo, *env_flags],
         input=secret_key.encode("utf-8"), check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     subprocess.run(
-        ["gh", "variable", "set", ESO_REVISION_VAR, "--repo", repo, "--body", str(next_rev)],
+        ["gh", "variable", "set", ESO_REVISION_VAR, "--repo", repo, *env_flags, "--body", str(next_rev)],
         check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     print(f"Created new key ending in ...{key_id[-4:]} and bumped {ESO_REVISION_VAR} to {next_rev}.")
@@ -928,6 +929,7 @@ def main(argv: list[str] | None = None) -> None:
         help="One or more targets to rotate (omit to list all targets)",
     )
     parser.add_argument("--repo", default=DEFAULT_REPO, help="GitHub repository owner/name")
+    parser.add_argument("--env", default="production", help="GitHub Environment for ESO secrets/vars (default: production)")
     parser.add_argument("--region", default=DEFAULT_REGION, help="AWS region for SSM Parameter Store")
     parser.add_argument("--prune", metavar="ID", help="Prune a previously created old key/token/client ID (single target only)")
     parser.add_argument("--from-stdin", action="store_true", help="Read replacement manual SSM value from stdin (single target only)")
@@ -957,7 +959,7 @@ def main(argv: list[str] | None = None) -> None:
         if target == "eso-key":
             if args.manual or args.from_stdin:
                 sys.exit("--manual/--from-stdin are not valid with target 'eso-key'.")
-            rotate_eso_key(args.repo, prune_old=args.prune, interactive=not args.no_verify)
+            rotate_eso_key(args.repo, env_name=args.env, prune_old=args.prune, interactive=not args.no_verify)
         elif target in CLOUDFLARE_TARGETS:
             if args.manual or args.from_stdin:
                 if args.prune:

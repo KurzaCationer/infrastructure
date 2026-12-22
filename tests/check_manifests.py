@@ -410,16 +410,16 @@ def check_legacy_migration(argocd_url):
     check_argocd_self_managed(apps, rendered["argocd"], argocd_url)
 
 
-def check_test_ephemeral(releases, outputs):
+def check_recovery_test(releases, outputs):
     sha = "a" * 40
     root = render_release(releases["argocd_root"])
     apps = children(root, "infrastructure")
     app_names = {a["metadata"]["name"] for a in apps if a["kind"] == "Application"}
-    require("external-dns-melanie" not in app_names, "test-ephemeral must omit external-dns-melanie")
-    require("showcase-portfolio" not in app_names, "test-ephemeral must omit showcase-portfolio")
+    require("external-dns-melanie" not in app_names, "recovery-test must omit external-dns-melanie")
+    require("showcase-portfolio" not in app_names, "recovery-test must omit showcase-portfolio")
     require(not any(a["kind"] == "AppProject" and a["metadata"]["name"] == "showcase" for a in apps),
-            "test-ephemeral must omit showcase AppProject")
-    require("rehearsal-probe" in app_names, "test-ephemeral must include rehearsal-probe")
+            "recovery-test must omit showcase AppProject")
+    require("rehearsal-probe" in app_names, "recovery-test must include rehearsal-probe")
 
     for app in apps:
         if app["kind"] != "Application":
@@ -428,56 +428,56 @@ def check_test_ephemeral(releases, outputs):
         for source in spec.get("sources", [spec.get("source", {})]):
             if "KurzaCationer/infrastructure" in source.get("repoURL", ""):
                 require(source.get("targetRevision") == sha,
-                        f"test-ephemeral Application {app['metadata']['name']} must pin targetRevision to SHA")
+                        f"recovery-test Application {app['metadata']['name']} must pin targetRevision to SHA")
 
     policies = children(apps, "network-policies")
     require(not any(o["kind"] == "NetworkPolicy" and o["metadata"]["name"] == "showcase-portfolio-isolation"
                     for o in policies),
-            "test-ephemeral must omit showcase-portfolio-isolation NetworkPolicy")
+            "recovery-test must omit showcase-portfolio-isolation NetworkPolicy")
 
     pocket = children(apps, "pocket-id")
     require(mappings(pocket, "pocket-id", "pocket-id") == {
         "encryption-key": "/kurza-recovery-test/identity/pocket-id-encryption-key",
         "api-key": "/kurza-recovery-test/identity/pocket-id-provisioning-api-key",
-    }, "Unexpected test-ephemeral Pocket ID SSM mappings")
+    }, "Unexpected recovery-test Pocket ID SSM mappings")
     route = one(pocket, "HTTPRoute", "pocket-id")
     require(route["spec"]["hostnames"] == ["auth.kurza.click"]
             and route["spec"]["parentRefs"][0]["sectionName"] == "kurza-click-https"
             and route["metadata"]["labels"].get("infrastructure.kurza.click/public-dns") == "true",
-            "Unexpected test-ephemeral Pocket ID HTTPRoute")
+            "Unexpected recovery-test Pocket ID HTTPRoute")
 
     probe = children(apps, "rehearsal-probe")
     probe_route = one(probe, "HTTPRoute", "rehearsal-probe")
     require(probe_route["spec"]["hostnames"] == ["test.kurza.click"]
             and probe_route["spec"]["parentRefs"][0]["sectionName"] == "kurza-click-https"
             and probe_route["metadata"]["labels"].get("infrastructure.kurza.click/public-dns") == "true",
-            "Unexpected test-ephemeral probe HTTPRoute")
+            "Unexpected recovery-test probe HTTPRoute")
     one(probe, "NetworkPolicy", "rehearsal-probe-ingress")
 
     ingress = children(apps, "public-ingress")
     listeners = {item["name"]: item for item in one(ingress, "Gateway", "public")["spec"]["listeners"]}
     require(set(listeners) == {"http", "kurza-click-root-https", "kurza-click-https"},
-            f"Unexpected test-ephemeral Gateway listeners: {sorted(listeners)}")
+            f"Unexpected recovery-test Gateway listeners: {sorted(listeners)}")
     token = mappings(ingress, "external-dns", "cloudflare-api-token")
     require(token == {"api-token": "/kurza-recovery-test/networking/cloudflare-external-dns-token"},
-            "Unexpected test-ephemeral ExternalDNS token parameter")
+            "Unexpected recovery-test ExternalDNS token parameter")
 
     eso_store = children(apps, "external-secrets-store")
     store = one(eso_store, "ClusterSecretStore", "aws-ssm")
     require(set(store["spec"]["conditions"][0]["namespaces"]) == {"tailscale", "external-dns", "pocket-id", "cert-manager"},
-            "test-ephemeral ClusterSecretStore must allowlist only the 4 single-zone namespaces")
+            "recovery-test ClusterSecretStore must allowlist only the 4 single-zone namespaces")
 
     ts_platform = children(apps, "tailscale-operator")
     oauth = mappings(ts_platform, "tailscale", "operator-oauth")
     require(all(v.startswith("/kurza-recovery-test/networking/") for v in oauth.values()),
-            "test-ephemeral Tailscale OAuth must use /kurza-recovery-test/networking/")
+            "recovery-test Tailscale OAuth must use /kurza-recovery-test/networking/")
     proxy_group = one(ts_platform, "ProxyGroup", "argocd-rebuild-ingress")
-    require(proxy_group["spec"]["tags"] == ["tag:kurza-test-k8s-proxy"], "Unexpected test-ephemeral ProxyGroup tag")
+    require(proxy_group["spec"]["tags"] == ["tag:kurza-test-k8s-proxy"], "Unexpected recovery-test ProxyGroup tag")
     ts_ing = one(ts_platform, "Ingress", "argocd-rebuild")
     require(ts_ing["metadata"]["annotations"]["tailscale.com/proxy-group"] == "argocd-rebuild-ingress"
             and ts_ing["metadata"]["annotations"]["tailscale.com/tags"] == "tag:kurza-test-argocd"
             and ts_ing["spec"]["tls"][0]["hosts"] == ["argocd-rebuild"],
-            "Unexpected test-ephemeral Tailscale Ingress")
+            "Unexpected recovery-test Tailscale Ingress")
 
     rendered_text = yaml.safe_dump_all([
         *apps, *policies, *pocket, *probe, *ingress, *eso_store, *ts_platform
@@ -496,8 +496,8 @@ def check_test_ephemeral(releases, outputs):
     ):
         # Allow mail@kurza.nl notification email only (not routed DNS domains).
         scrubbed = rendered_text.replace("mail@kurza.nl", "")
-        require(forbidden not in scrubbed, f"Production identifier '{forbidden}' leaked into test-ephemeral manifests")
-    require(outputs["argocd_url"]["value"] == "https://argocd-rebuild.test.ts.net", "Unexpected test-ephemeral argocd_url")
+        require(forbidden not in scrubbed, f"Production identifier '{forbidden}' leaked into recovery-test manifests")
+    require(outputs["argocd_url"]["value"] == "https://argocd-rebuild.test.ts.net", "Unexpected recovery-test argocd_url")
 
 
 def main():
@@ -552,8 +552,8 @@ def main():
     check_traefik(rendered["traefik"])
     check_argocd_self_managed(apps, rendered["argocd"], outputs["argocd_url"]["value"])
     check_legacy_migration(outputs["argocd_url"]["value"])
-    test_releases, test_outputs = states["test_ephemeral_profile"]
-    check_test_ephemeral(test_releases, test_outputs)
+    test_releases, test_outputs = states["recovery_test_profile"]
+    check_recovery_test(test_releases, test_outputs)
 
 
 if __name__ == "__main__":

@@ -205,8 +205,8 @@ def apply_cluster_with_fallback(locations):
     """Try ordered Hetzner locations on capacity-only failures while cluster state stays empty."""
     if current_layer() != "cluster":
         sys.exit("Location fallback is supported only for the cluster layer.")
-    if os.getenv("TF_VAR_profile") != "test-ephemeral":
-        sys.exit("Location fallback is restricted to test-ephemeral runs.")
+    if os.getenv("TF_VAR_profile") != "recovery-test":
+        sys.exit("Location fallback is restricted to recovery-test runs.")
     for index, loc in enumerate(locations):
         os.environ["TF_VAR_location"] = loc
         print(f"Attempting cluster apply in location '{loc}' ({index + 1}/{len(locations)})", flush=True)
@@ -274,9 +274,9 @@ if __name__ == "__main__":
     if layer not in LAYER_DIRS:
         sys.exit("Unknown layer")
     if operation in ("apply", "apply-fallback", "check-state"):
-        if os.getenv("TF_VAR_profile") == "test-ephemeral":
+        if os.getenv("TF_VAR_profile") == "recovery-test":
             import environment_profile
-            environment_profile.require_ci_apply_authorization("test-ephemeral", os.getenv("REHEARSAL_ENV", ""))
+            environment_profile.require_ci_apply_authorization("recovery-test", os.getenv("REHEARSAL_ENV", ""))
         # Only installation and explicit enrollment/reconciliation may create protected identity objects.
         if layer == "identity" and operation == "apply" and os.getenv("MODE") in {"release", "adopt", "reconcile-identity"}:
             os.environ["STATUS"] = "enrollment"

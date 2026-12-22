@@ -28,7 +28,7 @@ jobs:
   reset:
     if: >-
       ((inputs.profile == 'production' && inputs.environment == 'production') ||
-       (inputs.profile == 'test-ephemeral' && inputs.environment == 'recovery-test')) &&
+       (inputs.profile == 'recovery-test' && inputs.environment == 'recovery-test')) &&
       inputs.confirmation == 'reset-dead-cluster' &&
       inputs.recovery == 'verified'
     environment: ${{ inputs.environment }}

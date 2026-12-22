@@ -300,6 +300,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--repository", default=os.environ.get("REPOSITORY", DEFAULT_REPOSITORY),
                         help="GitHub repository for deployment maintenance.")
+    parser.add_argument("--profile", choices=["production", "recovery-test"], default="production",
+                        help="Environment profile (default: production).")
+    parser.add_argument("--ref", default="main",
+                        help="Git ref when dispatching maintenance workflows (default: main).")
     parser.add_argument("--kubeconfig", help="Path to cluster kubeconfig.")
     parser.add_argument(
         "--helper-image",
@@ -352,7 +356,7 @@ def main(argv: list[str] | None = None) -> int:
     tools = ("kubectl", "age") if args.no_maintenance_pause else ("kubectl", "age", "gh")
     require_tools(*tools)
     output_path = resolve_output_path(args.output, timestamp_slug)
-    kubeconfig = resolve_kubeconfig(args.kubeconfig, repo_root)
+    kubeconfig = resolve_kubeconfig(args.kubeconfig, repo_root, profile=args.profile)
     k = Kubectl(kubeconfig, request_timeout=args.request_timeout)
 
     print(f"Using kubeconfig: {kubeconfig}", flush=True)
@@ -361,7 +365,7 @@ def main(argv: list[str] | None = None) -> int:
     uid = k.json("-n", NAMESPACE, "get", "pvc", PVC_NAME)["metadata"]["uid"]
     if args.no_maintenance_pause:
         return backup(args, k, output_path, created_at_utc, uid)
-    with maintenance(args.repository, uid):
+    with maintenance(args.repository, uid, profile=args.profile, ref=args.ref):
         return backup(args, k, output_path, created_at_utc, uid)
 
 

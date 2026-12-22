@@ -167,6 +167,36 @@ class EncryptionKeyTests(PocketTestCase):
         self.assertEqual(k.calls[1], ("-n", "pocket-id", "delete", "secret", "pocket-id", "--ignore-not-found=true"))
         self.assertEqual(k.calls[2:], [SECRET_KEY] * 4)
 
+    def test_gh_variable_get_reads_profile_json_and_targets_environment(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(
+                restore_mod.gh_variable_get("owner/repo", "TF_STATE_BUCKET", profile="recovery-test"),
+                "kurza-recovery-test-tf-state",
+            )
+            self.assertEqual(
+                restore_mod.gh_variable_get("owner/repo", "AWS_REGION", profile="recovery-test"),
+                "eu-central-1",
+            )
+            self.assertEqual(
+                restore_mod.gh_variable_get("owner/repo", "TS_MAGICDNS_DOMAIN", profile="recovery-test"),
+                "tail293fbc.ts.net",
+            )
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch.object(restore_mod.shutil, "which", return_value="gh"),
+            patch.object(
+                restore_mod.subprocess, "run",
+                return_value=subprocess.CompletedProcess(["gh"], 0, "1\n", ""),
+            ) as run,
+        ):
+            self.assertEqual(
+                restore_mod.gh_variable_get("owner/repo", "ESO_AWS_CREDENTIALS_REVISION", profile="recovery-test"),
+                "1",
+            )
+            cmd = run.call_args.args[0]
+            self.assertIn("--env", cmd)
+            self.assertEqual(cmd[cmd.index("--env") + 1], "recovery-test")
+
     def test_refresh_bootstrap_encryption_key_state_checks_match_and_drift(self):
         backup_key = "restored-encryption-key"
         gh_vars = ["state-bucket", "eu-central-1", "example.ts.net"]
@@ -255,10 +285,10 @@ class AccessControlTests(PocketTestCase):
                 patch("builtins.input", side_effect=["resume", answer]),
             ):
                 self.assertEqual(restore_mod.main(["--resume-identity", "--repository", "owner/repo"]), 0)
-                restrict.assert_called_once_with(k, "owner/repo", "one", "101")
-                reconcile.assert_called_once_with(k, REPO_ROOT, "owner/repo", [], resume_mode=True)
+                restrict.assert_called_once_with(k, "owner/repo", "one", "101", profile="production", ref="main")
+                reconcile.assert_called_once_with(k, REPO_ROOT, "owner/repo", [], resume_mode=True, profile="production")
                 if answer == "y":
-                    publish.assert_called_once_with(k, "owner/repo", "one", owner="101")
+                    publish.assert_called_once_with(k, "owner/repo", "one", owner="101", profile="production", ref="main")
                 else:
                     publish.assert_not_called()
                 self.assertEqual(k.calls[-1], HEALTHCHECK)
@@ -285,7 +315,7 @@ class AccessControlTests(PocketTestCase):
             patch("builtins.input", return_value="release"),
         ):
             self.assertEqual(restore_mod.main(["--release-only", "--repository", "owner/repo"]), 0)
-        dispatch.assert_called_once_with("owner/repo", action="release", claim_uid="one", maintenance_run="")
+        dispatch.assert_called_once_with("owner/repo", action="release", claim_uid="one", maintenance_run="", profile="production", ref="main")
 
     def test_restrict_even_without_approval_and_never_release_replacement(self):
         claim = pvc_claim()
@@ -295,7 +325,7 @@ class AccessControlTests(PocketTestCase):
             claim["metadata"]["uid"] = "two"
             with self.assertRaises(restore_mod.RestoreError):
                 restore_mod.publish(k, "repo", "one")
-            dispatch.assert_called_once_with("repo", action="restrict", claim_uid="one", maintenance_run="")
+            dispatch.assert_called_once_with("repo", action="restrict", claim_uid="one", maintenance_run="", profile="production", ref="main")
 
 
 @unittest.skipUnless(shutil.which("busybox"), "BusyBox needed for helper shell tests")

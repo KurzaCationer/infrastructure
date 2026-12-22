@@ -1,6 +1,6 @@
 {
   "$schema": "./profile.schema.json",
-  "profile": "test-ephemeral",
+  "profile": "recovery-test",
   "environment": "recovery-test",
   "repoUrl": "https://github.com/KurzaCationer/infrastructure.git",
   "targetRevision": null,

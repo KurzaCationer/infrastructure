@@ -38,7 +38,7 @@ jobs:
   check_image:
     if: >-
       ((inputs.profile == 'production' && inputs.environment == 'production') ||
-       (inputs.profile == 'test-ephemeral' && inputs.environment == 'recovery-test')) &&
+       (inputs.profile == 'recovery-test' && inputs.environment == 'recovery-test')) &&
       inputs.profile == 'production' && github.event_name == 'workflow_dispatch' && inputs.rebuild_image
     environment: ${{ inputs.environment }}
     runs-on: ubuntu-26.04
@@ -114,7 +114,7 @@ jobs:
     if: >-
       !cancelled() &&
       ((inputs.profile == 'production' && inputs.environment == 'production') ||
-       (inputs.profile == 'test-ephemeral' && inputs.environment == 'recovery-test')) &&
+       (inputs.profile == 'recovery-test' && inputs.environment == 'recovery-test')) &&
       (!inputs.rebuild_image || (needs.check_image.result == 'success' &&
        needs.check_image.outputs.revision != '' && needs.image.result == 'success'))
     environment: ${{ inputs.environment }}
@@ -128,7 +128,7 @@ jobs:
       PROFILE: ${{ inputs.profile }}
       REHEARSAL_ENV: ${{ inputs.environment }}
       TF_VAR_profile: ${{ inputs.profile }}
-      TF_VAR_allow_test_ephemeral_apply: ${{ inputs.profile == 'test-ephemeral' && 'true' || 'false' }}
+      TF_VAR_allow_recovery_test_apply: ${{ inputs.profile == 'recovery-test' && 'true' || 'false' }}
       TF_IN_AUTOMATION: 'true'
       TF_VAR_eso_aws_credentials_revision: ${{ vars.ESO_AWS_CREDENTIALS_REVISION || '1' }}
       MAINTENANCE_RUN: ${{ inputs.maintenance_run }}
@@ -183,7 +183,7 @@ jobs:
         env:
           TF_VAR_tailscale_auth_key: ${{ steps.node.outputs.auth_key }}
         run: |
-          if [[ "$PROFILE" == "test-ephemeral" && "$STATUS" != "enabled" ]]; then
+          if [[ "$PROFILE" == "recovery-test" && "$STATUS" != "enabled" ]]; then
             python3 .github/scripts/terraform_apply.py apply-fallback cluster
           else
             python3 .github/scripts/terraform_apply.py apply cluster

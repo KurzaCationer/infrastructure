@@ -96,6 +96,11 @@ class RotateSecretTests(unittest.TestCase):
         self.assertIn("--prune AKIAOLDKEY1234567890", out.getvalue())
         self.assertNotIn("new-secret", out.getvalue())
         self.assertNotIn("AKIANEWKEY0987654321", out.getvalue())
+        gh_cmds = [entry[1] for entry in calls if entry[0] == "run" and entry[1][0] == "gh"]
+        self.assertTrue(gh_cmds)
+        for cmd in gh_cmds:
+            self.assertIn("--env", cmd)
+            self.assertEqual(cmd[cmd.index("--env") + 1], "production")
 
     def test_prune_refuses_last_remaining_key(self):
         with (

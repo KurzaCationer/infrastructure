@@ -4,19 +4,19 @@ variable "profile" {
   default     = "production"
 
   validation {
-    condition     = var.profile != null && contains(["production", "test-ephemeral"], var.profile)
-    error_message = "profile must be either production or test-ephemeral."
+    condition     = var.profile != null && contains(["production", "recovery-test"], var.profile)
+    error_message = "profile must be either production or recovery-test."
   }
 }
 
-variable "allow_test_ephemeral_apply" {
-  description = "Must be true only inside GitHub Actions environment recovery-test when profile is test-ephemeral."
+variable "allow_recovery_test_apply" {
+  description = "Must be true only inside GitHub Actions environment recovery-test when profile is recovery-test."
   type        = bool
   default     = false
 
   validation {
-    condition     = var.allow_test_ephemeral_apply != null && (var.profile != "test-ephemeral" || var.allow_test_ephemeral_apply)
-    error_message = "Applying test-ephemeral requires allow_test_ephemeral_apply = true (CI recovery-test environment only)."
+    condition     = var.allow_recovery_test_apply != null && (var.profile != "recovery-test" || var.allow_recovery_test_apply)
+    error_message = "Applying recovery-test requires allow_recovery_test_apply = true (CI recovery-test environment only)."
   }
 }
 
