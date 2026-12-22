@@ -8,7 +8,7 @@ data "aws_iam_role" "github_actions" {
 
 # Existing backup access policy (no delete permissions).
 resource "aws_iam_policy" "backup_access" {
-  name = "kurza-infrastructure-backup-access"
+  name = "${var.name_prefix}-backup-access"
 
   policy = jsonencode({
     Version = "2012-10-17"
@@ -39,7 +39,7 @@ resource "aws_iam_role_policy_attachment" "github_actions_backup" {
 
 # CI reads provisioning inputs only; it cannot read networking tokens or modify provisioning inputs.
 resource "aws_iam_policy" "ci_ssm_provisioning_read" {
-  name        = "kurza-infrastructure-ssm-ci-provisioning-read"
+  name        = "${var.name_prefix}-ssm-ci-provisioning-read"
   description = "Allows GitHub Actions to read provisioning SSM parameters."
 
   policy = jsonencode({
@@ -64,7 +64,7 @@ resource "aws_iam_role_policy_attachment" "github_actions_ssm_provisioning_read"
 
 # CI manages generated identity parameters in 02-bootstrap and 03-identity.
 resource "aws_iam_policy" "ci_ssm_identity_rw" {
-  name        = "kurza-infrastructure-ssm-ci-identity-rw"
+  name        = "${var.name_prefix}-ssm-ci-identity-rw"
   description = "Allows GitHub Actions to manage generated identity SSM parameters."
 
   policy = jsonencode({
@@ -104,7 +104,7 @@ resource "aws_iam_user" "eso_reader" {
 }
 
 resource "aws_iam_policy" "eso_ssm_read" {
-  name        = "kurza-infrastructure-ssm-eso-read"
+  name        = "${var.name_prefix}-ssm-eso-read"
   description = "Allows External Secrets Operator to read networking and Pocket ID SSM parameters only."
 
   policy = jsonencode({

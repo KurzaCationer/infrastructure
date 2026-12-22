@@ -95,3 +95,21 @@ run "foundation_buckets_and_iam_policies" {
     error_message = "CI identity SSM policy must stay scoped to identity/* plus metadata-only DescribeParameters."
   }
 }
+
+run "isolated_name_prefix" {
+  command = plan
+  variables {
+    name_prefix      = "kurza-recovery-test"
+    parameter_prefix = "/kurza-recovery-test"
+  }
+
+  assert {
+    condition = (
+      aws_iam_policy.backup_access.name == "kurza-recovery-test-backup-access" &&
+      aws_iam_policy.ci_ssm_provisioning_read.name == "kurza-recovery-test-ssm-ci-provisioning-read" &&
+      aws_iam_policy.ci_ssm_identity_rw.name == "kurza-recovery-test-ssm-ci-identity-rw" &&
+      aws_iam_policy.eso_ssm_read.name == "kurza-recovery-test-ssm-eso-read"
+    )
+    error_message = "Isolated foundation instances must not collide with production IAM policy names."
+  }
+}
