@@ -70,6 +70,7 @@ class SetupRehearsalFoundationTests(unittest.TestCase):
         self.assertNotIn("01-cluster", body)
         self.assertNotIn("02-bootstrap", body)
         self.assertNotIn("03-identity", body)
+        self.assertNotIn("with a required reviewer gate", body)
 
     def test_apply_foundation_isolates_tf_data_dir_and_reconfigures(self):
         cfg = MOD.build_foundation_config(

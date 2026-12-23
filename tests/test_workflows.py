@@ -152,6 +152,13 @@ class WorkflowTests(unittest.TestCase):
             else:
                 self.assertIn("steps.prepare.outputs.allowed", condition)
 
+        avail_index = next(i for i, cmd in enumerate(commands) if "hetzner_availability.py" in cmd)
+        self.assertLess(avail_index, indices[1])
+        avail_if = steps[avail_index]["if"]
+        self.assertIn("inputs.profile == 'recovery-test'", avail_if)
+        self.assertIn("steps.prepare.outputs.status != 'enabled'", avail_if)
+        self.assertIn("steps.prepare.outputs.allowed == 'true'", avail_if)
+
     def test_destroy_order_and_preflight(self):
         commands = "\n".join(step.get("run", "") for step in workflow("reusable-destroy")["jobs"]["destroy"]["steps"])
         self.assertIn("for layer in identity bootstrap cluster", commands)
