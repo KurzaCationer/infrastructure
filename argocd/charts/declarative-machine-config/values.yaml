@@ -1,0 +1,5 @@
+host: init.kurza.nl
+sectionName: kurza-nl-https
+dnsLabel: infrastructure.kurza.nl/public-dns
+stateRepoUrl: https://github.com/KurzaCationer/dmc-state
+upstreamRawBase: https://raw.githubusercontent.com/KurzaCationer/declarative-machine-config/main/scripts

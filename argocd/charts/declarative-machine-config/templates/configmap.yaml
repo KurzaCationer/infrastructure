@@ -1,0 +1,204 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dmc-init-static
+  namespace: declarative-machine-config
+data:
+  nginx.conf: |
+    worker_processes 1;
+    pid /tmp/nginx.pid;
+    error_log /dev/stderr warn;
+
+    events {
+      worker_connections 256;
+    }
+
+    http {
+      include /etc/nginx/mime.types;
+      default_type text/plain;
+
+      sendfile on;
+      server_tokens off;
+      access_log /dev/stdout;
+
+      client_body_temp_path /tmp/client_temp;
+      proxy_temp_path /tmp/proxy_temp;
+      fastcgi_temp_path /tmp/fastcgi_temp;
+      uwsgi_temp_path /tmp/uwsgi_temp;
+      scgi_temp_path /tmp/scgi_temp;
+
+      server {
+        listen 8080;
+        listen [::]:8080;
+        server_name _;
+
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "no-referrer" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Cache-Control "public, max-age=300" always;
+
+        location = / {
+          default_type text/html;
+          charset utf-8;
+          alias /srv/www/index.html;
+        }
+
+        location = /sh {
+          default_type text/plain;
+          charset utf-8;
+          alias /srv/www/install.sh;
+        }
+
+        location = /install.sh {
+          default_type text/plain;
+          charset utf-8;
+          alias /srv/www/install.sh;
+        }
+
+        location = /ps1 {
+          default_type text/plain;
+          charset utf-8;
+          alias /srv/www/install.ps1;
+        }
+
+        location = /install.ps1 {
+          default_type text/plain;
+          charset utf-8;
+          alias /srv/www/install.ps1;
+        }
+
+        location = /healthz {
+          access_log off;
+          default_type text/plain;
+          return 200 "ok\n";
+        }
+
+        location / {
+          return 404;
+        }
+      }
+    }
+
+  install.sh: |
+    #!/bin/sh
+    set -eu
+
+    export DMC_REPO_URL="${DMC_REPO_URL:-{{ .Values.stateRepoUrl }}}"
+    UPSTREAM="{{ .Values.upstreamRawBase }}/install.sh"
+
+    TMP_SCRIPT="$(mktemp)"
+    trap 'rm -f "$TMP_SCRIPT"' EXIT
+
+    if command -v curl >/dev/null 2>&1; then
+      curl -fsSL "$UPSTREAM" -o "$TMP_SCRIPT"
+    elif command -v wget >/dev/null 2>&1; then
+      wget -qO "$TMP_SCRIPT" "$UPSTREAM"
+    else
+      echo "error: neither curl nor wget is available" >&2
+      exit 1
+    fi
+
+    sh "$TMP_SCRIPT" "$@"
+
+  install.ps1: |
+    [CmdletBinding()]
+    param(
+      [switch]$Nightly,
+      [switch]$Stable,
+      [string]$Version = $(if ($env:DMC_VERSION) { $env:DMC_VERSION } else { 'latest' }),
+      [string]$InstallDir = $env:DMC_INSTALL_DIR,
+      [string]$RepoUrl = $(if ($env:DMC_REPO_URL) { $env:DMC_REPO_URL } else { '{{ .Values.stateRepoUrl }}' }),
+      [switch]$NoPathModify,
+      [switch]$DryRun
+    )
+
+    $ErrorActionPreference = 'Stop'
+
+    $upstream = '{{ .Values.upstreamRawBase }}/install.ps1'
+    $scriptText = Invoke-RestMethod -Uri $upstream -Headers @{ 'User-Agent' = 'dmc-bootstrap' }
+
+    $invokeArgs = @{
+      RepoUrl = $RepoUrl
+      Version = $Version
+    }
+    if ($Nightly) { $invokeArgs['Nightly'] = $true }
+    if ($Stable) { $invokeArgs['Stable'] = $true }
+    if ($InstallDir) { $invokeArgs['InstallDir'] = $InstallDir }
+    if ($NoPathModify) { $invokeArgs['NoPathModify'] = $true }
+    if ($DryRun) { $invokeArgs['DryRun'] = $true }
+
+    & ([scriptblock]::Create($scriptText)) @invokeArgs
+
+  index.html: |
+    <!doctype html>
+    <html lang="en">
+    <head>
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <title>dmc init — {{ .Values.host }}</title>
+      <style>
+        :root { color-scheme: light dark; }
+        body {
+          font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+          line-height: 1.55;
+          max-width: 760px;
+          margin: 2.5rem auto;
+          padding: 0 1.25rem;
+        }
+        h1 { font-size: 1.5rem; margin-bottom: 0.25rem; }
+        h2 { font-size: 1.05rem; margin-top: 1.75rem; margin-bottom: 0.4rem; }
+        p { margin: 0.4rem 0 0.85rem; opacity: 0.9; }
+        .label { font-size: 0.85rem; opacity: 0.75; margin: 0.5rem 0 0.2rem; }
+        pre {
+          padding: 0.75rem 0.9rem;
+          border-radius: 6px;
+          border: 1px solid rgba(128, 128, 128, 0.35);
+          background: rgba(128, 128, 128, 0.1);
+          overflow-x: auto;
+          margin: 0.25rem 0 0.65rem;
+        }
+        code { font-family: ui-monospace, SFMono-Regular, Consolas, Menlo, monospace; font-size: 0.9rem; }
+        ul { padding-left: 1.25rem; }
+        a { color: inherit; }
+      </style>
+    </head>
+    <body>
+      <h1>Declarative Machine Config — Bootstrap</h1>
+      <p>
+        Personal bootstrap endpoint for
+        <a href="{{ .Values.stateRepoUrl }}">{{ .Values.stateRepoUrl }}</a>.
+        Downloads the SHA-256 verified <code>dmc</code> release binary and runs
+        <code>dmc init</code>.
+      </p>
+
+      <h2>Linux / CachyOS (sh, bash, zsh, fish)</h2>
+      <div class="label">Stable (default)</div>
+      <pre><code>curl -fsSL https://{{ .Values.host }}/sh | sh</code></pre>
+      <div class="label">Nightly</div>
+      <pre><code>curl -fsSL https://{{ .Values.host }}/sh | sh -s -- --nightly</code></pre>
+
+      <h2>Windows 11 — PowerShell</h2>
+      <div class="label">Stable (default)</div>
+      <pre><code>irm https://{{ .Values.host }}/ps1 | iex</code></pre>
+      <div class="label">Nightly</div>
+      <pre><code>$env:DMC_NIGHTLY='1'; irm https://{{ .Values.host }}/ps1 | iex</code></pre>
+      <div class="label">Nightly (explicit CLI flag)</div>
+      <pre><code>&amp; ([scriptblock]::Create((irm https://{{ .Values.host }}/ps1))) -Nightly</code></pre>
+
+      <h2>Windows 11 — Command Prompt (cmd.exe)</h2>
+      <div class="label">Stable (default)</div>
+      <pre><code>powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://{{ .Values.host }}/ps1 | iex"</code></pre>
+      <div class="label">Nightly</div>
+      <pre><code>powershell -NoProfile -ExecutionPolicy Bypass -Command "$env:DMC_NIGHTLY='1'; irm https://{{ .Values.host }}/ps1 | iex"</code></pre>
+
+      <h2>Direct Script Endpoints</h2>
+      <ul>
+        <li><a href="/sh">/sh</a> (alias <a href="/install.sh">/install.sh</a>) — POSIX shell bootstrap wrapper</li>
+        <li><a href="/ps1">/ps1</a> (alias <a href="/install.ps1">/install.ps1</a>) — PowerShell bootstrap wrapper</li>
+      </ul>
+
+      <h2>After <code>dmc init</code></h2>
+      <pre><code>dmc diff
+    dmc sync</code></pre>
+    </body>
+    </html>
