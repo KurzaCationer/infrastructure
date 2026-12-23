@@ -578,7 +578,14 @@ def pocket_api_request(
         raise RestoreError(f"Pocket ID {method} {path} failed ({type(exc).__name__}).") from None
 
 
-def import_admin_group(identity_dir: Path, base_url: str, api_key: str, group_id: str) -> None:
+def import_admin_group(
+    identity_dir: Path,
+    base_url: str,
+    api_key: str,
+    group_id: str,
+    *,
+    tf_env: dict[str, str] | None = None,
+) -> None:
     # Use the initialized identity backend and lock file, but configure just
     # the Pocket ID provider through the private port-forward during import.
     config = """
@@ -593,13 +600,19 @@ resource "pocketid_group" "argocd_admins" {
   friendly_name = "Argo CD administrators"
 }
 """
+    env = {
+        **(tf_env if tf_env is not None else os.environ),
+        "POCKETID_BASE_URL": base_url,
+        "POCKETID_API_TOKEN": api_key,
+        "TF_LOG": "OFF",
+        "TF_LOG_PROVIDER": "OFF",
+    }
     with tempfile.TemporaryDirectory(prefix="pocket-id-import-") as tmp:
         (Path(tmp) / "main.tf").write_text(config, encoding="utf-8")
         result = subprocess.run(
             ["terraform", f"-chdir={identity_dir}", "import", "-input=false", "-no-color",
              f"-config={tmp}", "pocketid_group.argocd_admins", group_id],
-            env={**os.environ, "POCKETID_BASE_URL": base_url, "POCKETID_API_TOKEN": api_key,
-                 "TF_LOG": "OFF", "TF_LOG_PROVIDER": "OFF"},
+            env=env,
             capture_output=True,
             text=True,
             check=False,
@@ -610,9 +623,10 @@ resource "pocketid_group" "argocd_admins" {
     print("Imported pocketid_group.argocd_admins successfully.", flush=True)
 
 
-def identity_resources(identity_dir: Path) -> set[str]:
+def identity_resources(identity_dir: Path, *, tf_env: dict[str, str] | None = None) -> set[str]:
     result = subprocess.run(
         ["terraform", f"-chdir={identity_dir}", "state", "list"],
+        env=tf_env,
         capture_output=True, text=True, check=False,
     )
     if result.returncode:
@@ -627,8 +641,9 @@ def verify_tracked_identity(
     *,
     secret_payload: dict[str, Any] | None = None,
     resume_mode: bool = False,
+    profile: str = "production",
 ) -> None:
-    identity = read_state("identity")
+    identity = read_state("identity") if profile == "production" else read_state("identity", profile=profile)
     group = identity.get(("pocketid_group", "argocd_admins"))
     tracked_group_id = group.get("id") if isinstance(group, dict) else None
     if not tracked_group_id:
@@ -707,6 +722,7 @@ def reconcile_identity_for_fresh_rebuild(
     secret_payload: dict[str, Any] | None = None,
     resume_mode: bool = False,
     profile: str = "production",
+    assume_yes: bool = False,
 ) -> None:
     require_tools("terraform", "gh")
     if profile == "production":
@@ -739,7 +755,7 @@ def reconcile_identity_for_fresh_rebuild(
     if init_proc.returncode != 0:
         raise RestoreError(f"terraform/layers/03-identity init failed: {init_proc.stderr.strip()}")
 
-    tracked = identity_resources(identity_dir)
+    tracked = identity_resources(identity_dir, tf_env=tf_env)
     has_group = "pocketid_group.argocd_admins" in tracked
     has_client = "pocketid_client.argocd" in tracked
 
@@ -749,13 +765,23 @@ def reconcile_identity_for_fresh_rebuild(
         raise RestoreError(f"Secret {NAMESPACE}/{K8S_SECRET_NAME} is missing api-key.")
 
     if has_group and has_client:
-        verify_tracked_identity(
-            k,
-            api_key,
-            sqlite_dbs,
-            secret_payload=secret_payload,
-            resume_mode=resume_mode,
-        )
+        if profile == "production":
+            verify_tracked_identity(
+                k,
+                api_key,
+                sqlite_dbs,
+                secret_payload=secret_payload,
+                resume_mode=resume_mode,
+            )
+        else:
+            verify_tracked_identity(
+                k,
+                api_key,
+                sqlite_dbs,
+                secret_payload=secret_payload,
+                resume_mode=resume_mode,
+                profile=profile,
+            )
         return
 
     banner("RECONCILING FRESH-REBUILD TERRAFORM IDENTITY STATE")
@@ -775,7 +801,7 @@ def reconcile_identity_for_fresh_rebuild(
             group_id = matches[0]
             if any(db.get("argocd_admins_group_id") not in (None, group_id) for db in sqlite_dbs):
                 raise RestoreError("Running admin group does not match the archive. No client changes made.")
-            import_admin_group(identity_dir, local_base, api_key, group_id)
+            import_admin_group(identity_dir, local_base, api_key, group_id, tf_env=tf_env)
 
         if not has_client:
             client = pocket_api_request(local_base, api_key, "GET", client_path, allow_missing=True)
@@ -786,10 +812,12 @@ def reconcile_identity_for_fresh_rebuild(
                 raise RestoreError("Unexpected Pocket ID client. Refusing to remove it.")
             print("The restored argocd client is absent from Terraform state. Removing it interrupts SSO "
                   "until release recreates it with a new secret.", flush=True)
-            if input("Type 'replace' to remove this client now: ").strip() != "replace":
+            if assume_yes:
+                print("Auto-confirmed client replacement (--yes).", flush=True)
+            elif input("Type 'replace' to remove this client now: ").strip() != "replace":
                 raise RestoreError("Client unchanged. Resume later with --resume-identity.")
             # The operator may have paused while another apply picked up the client.
-            current = identity_resources(identity_dir)
+            current = identity_resources(identity_dir, tf_env=tf_env)
             if "pocketid_group.argocd_admins" not in current or "pocketid_client.argocd" in current:
                 raise RestoreError("Unexpected identity state before replacement. Client unchanged.")
             if pocket_api_request(local_base, api_key, "GET", client_path) != client:
@@ -960,7 +988,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--yes",
         action="store_true",
-        help="Skip interactive restore confirmation prompt (still prompts for age passphrase).",
+        help="Skip interactive confirmation prompts (restore, replace, release/restrict/adopt; still prompts for age passphrase).",
     )
     parser.add_argument(
         "--helper-image",
@@ -1027,7 +1055,7 @@ def main(argv: list[str] | None = None) -> int:
         uid = (claim or {}).get("metadata", {}).get("uid", "")
         check_claim(claim, uid)
         banner("POCKET ID ACCESS", f"Kubeconfig: {kubeconfig}", f"Target PVC UID: {uid}")
-        if input(f"Type '{action}' to {action} access for this claim: ").strip() != action:
+        if not args.yes and input(f"Type '{action}' to {action} access for this claim: ").strip() != action:
             raise RestoreError("Cancelled by operator.")
         if args.restrict_only:
             restrict_access(k, args.repository, uid, profile=args.profile, ref=args.ref)
@@ -1122,6 +1150,7 @@ def main(argv: list[str] | None = None) -> int:
                     secret_payload=secret_payload,
                     resume_mode=False,
                     profile=args.profile,
+                    assume_yes=args.yes,
                 )
 
             released = should_release(args)
