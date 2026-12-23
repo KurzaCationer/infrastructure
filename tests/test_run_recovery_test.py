@@ -1,0 +1,244 @@
+"""Offline unit tests for scripts/run-recovery-test.py."""
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import hetzner_availability as ha
+
+
+SCRIPT_PATH = Path(__file__).resolve().parents[1] / "scripts" / "run-recovery-test.py"
+SPEC = importlib.util.spec_from_file_location("run_recovery_test", SCRIPT_PATH)
+assert SPEC and SPEC.loader
+MOD = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = MOD
+SPEC.loader.exec_module(MOD)
+
+
+class RunRecoveryTestHelpers(unittest.TestCase):
+    def test_dry_run_exits_zero_without_touching_cloud_or_writing_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_dir = Path(tmp) / "runs"
+            backups_dir = Path(tmp) / "backups"
+            with (
+                patch.object(MOD, "run_cmd", side_effect=AssertionError("unexpected command")),
+                patch.object(MOD, "http_json", side_effect=AssertionError("unexpected HTTP call")),
+            ):
+                rc = MOD.main([
+                    "--dry-run",
+                    "--runs-dir", str(runs_dir),
+                    "--backups-dir", str(backups_dir),
+                ])
+            self.assertEqual(rc, 0)
+            self.assertFalse(runs_dir.exists())
+
+    def test_refuses_paths_inside_git_repo(self):
+        with self.assertRaisesRegex(MOD.RehearsalError, "inside a Git repository"):
+            MOD.ensure_outside_git(MOD.REPO_ROOT / "tmp-run", "--runs-dir")
+
+    def test_read_ssm_refuses_production_prefix(self):
+        with self.assertRaisesRegex(MOD.RehearsalError, "Refusing to read SSM parameter"):
+            MOD.read_ssm_rehearsal_secret(
+                "/kurza-infrastructure/provisioning/hcloud-token",
+                "eu-central-1",
+                "/kurza-recovery-test",
+            )
+
+    def test_choose_location_pins_only_single_available_or_explicit(self):
+        self.assertEqual(MOD.choose_location_input(None, ("fsn1",)), "fsn1")
+        self.assertEqual(MOD.choose_location_input(None, ("nbg1", "hel1")), "auto")
+        self.assertEqual(MOD.choose_location_input(None, None), "auto")
+        self.assertEqual(MOD.choose_location_input("nbg1", ("fsn1",)), "nbg1")
+
+    def test_availability_check_prompts_on_error_and_stops_on_stockout(self):
+        profile = {"allowedLocations": ["nbg1", "fsn1", "hel1"], "serverType": "cax21"}
+        with patch.object(ha, "check_availability", side_effect=ha.AvailabilityError("down")):
+            self.assertEqual(
+                MOD.check_rehearsal_availability(profile, explicit_location=None, skip=False, prompt_fn=lambda _: "y"),
+                "auto",
+            )
+            with self.assertRaisesRegex(MOD.RehearsalError, "Aborted"):
+                MOD.check_rehearsal_availability(profile, explicit_location=None, skip=False, prompt_fn=lambda _: "n")
+
+        empty_report = ha.AvailabilityReport("cax21", ("nbg1", "fsn1", "hel1"), (), ("nbg1", "fsn1", "hel1"), ("nbg1", "fsn1", "hel1"))
+        with patch.object(ha, "check_availability", return_value=empty_report):
+            with self.assertRaisesRegex(MOD.RehearsalError, "out of stock"):
+                MOD.check_rehearsal_availability(profile, explicit_location=None, skip=False)
+
+    def test_verify_rehearsal_clean_rejects_non_disabled_or_populated_state(self):
+        profile = {"tfStateBucket": "test-state", "awsRegion": "eu-central-1"}
+        with patch.object(MOD, "s3_read_text", return_value="enabled"):
+            with self.assertRaisesRegex(MOD.RehearsalError, "expected 'disabled'"):
+                MOD.verify_rehearsal_clean(profile)
+
+        populated = json.dumps({"version": 4, "resources": [{"mode": "managed", "instances": [{}]}]})
+        with patch.object(MOD, "s3_read_text", side_effect=["disabled", populated, None, None]):
+            with self.assertRaisesRegex(MOD.RehearsalError, "not empty"):
+                MOD.verify_rehearsal_clean(profile)
+
+        empty = json.dumps({"version": 4, "resources": []})
+        with patch.object(MOD, "s3_read_text", side_effect=["disabled", empty, None, empty]):
+            MOD.verify_rehearsal_clean(profile)
+
+    def test_extract_and_delete_verified_server(self):
+        raw = json.dumps({
+            "version": 4,
+            "resources": [{
+                "mode": "managed",
+                "type": "hcloud_server",
+                "instances": [{"attributes": {
+                    "id": "42",
+                    "name": "kurza-recovery-test",
+                    "ipv4_address": "1.2.3.4",
+                    "ipv6_address": "",
+                    "location": "nbg1",
+                }}],
+            }],
+            "outputs": {"kubeconfig": {"value": "apiVersion: v1"}},
+        })
+        info = MOD.extract_server_info(raw, "kurza-recovery-test")
+        self.assertEqual(info["id"], 42)
+        with self.assertRaisesRegex(MOD.RehearsalError, "does not match"):
+            MOD.extract_server_info(raw, "other-cluster")
+
+        with patch.object(MOD, "http_json", side_effect=[(200, {"server": {"id": 99, "name": "wrong"}})]):
+            with self.assertRaisesRegex(MOD.RehearsalError, "mismatch"):
+                MOD.delete_verified_server(info, "tok")
+
+        calls = []
+
+        def fake_http(method, url, **kwargs):
+            calls.append((method, url))
+            return (200, {"server": {"id": 42, "name": "kurza-recovery-test"}}) if method == "GET" else (200, {})
+
+        with patch.object(MOD, "http_json", side_effect=fake_http):
+            MOD.delete_verified_server(info, "tok")
+        self.assertEqual(calls, [
+            ("GET", "https://api.hetzner.cloud/v1/servers/42"),
+            ("DELETE", "https://api.hetzner.cloud/v1/servers/42"),
+        ])
+
+    def test_prod_diff_and_report_format(self):
+        base = {
+            "states": {"cluster/terraform.tfstate": {"etag": "a", "version_id": "1"}},
+            "pocket_http_status": 200,
+            "dns": {"kurza.nl": ["1.1.1.1"]},
+        }
+        same = json.loads(json.dumps(base))
+        self.assertEqual(MOD.diff_production_snapshots(base, same), [])
+        changed = json.loads(json.dumps(base))
+        changed["dns"]["kurza.nl"] = ["2.2.2.2"]
+        self.assertEqual(len(MOD.diff_production_snapshots(base, changed)), 1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            args = MOD.parse_args(["--dry-run", "--runs-dir", str(Path(tmp) / "runs"), "--backups-dir", str(Path(tmp) / "b")])
+            runner = MOD.RehearsalRunner(args)
+            runner.state = {
+                "run_id": "r1",
+                "ref": "main",
+                "head_sha": "abcdef1234567890",
+                "initial_location": "nbg1",
+                "recovery_location": "fsn1",
+                "t0_utc": "2026-12-23T02:00:00Z",
+                "t1_utc": "2026-12-23T02:15:30Z",
+                "operator_wait_recovery_s": 90.0,
+                "pre_loss_backup": {"sha256": "aaa"},
+                "post_recovery_backup": {"sha256": "bbb"},
+                "prod_diff": {"unchanged": True},
+                "leftover_audit": {"hetzner": {"servers": [], "volumes": []}},
+            }
+            report = runner.build_report()
+            self.assertIn("Total T0→T1**: `15m 30s`", report)
+            self.assertIn("Automated recovery time**: `14m 0s`", report)
+            self.assertIn("Operator wait time (during T0→T1)**: `1m 30s`", report)
+            self.assertIn("Snippet for `docs/platform.md`", report)
+
+    def test_failure_leaves_checkpoint_resumable_and_never_destroys(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_dir = Path(tmp) / "runs"
+            backups_dir = Path(tmp) / "backups"
+            age_key = Path(tmp) / "recovery-test.agekey"
+            age_key.write_text("AGE-SECRET-KEY-TEST", encoding="utf-8")
+            args = MOD.parse_args([
+                "--runs-dir", str(runs_dir),
+                "--backups-dir", str(backups_dir),
+                "--age-key", str(age_key),
+                "--yes",
+            ])
+            runner = MOD.RehearsalRunner(args)
+
+            def fake_phase(phase):
+                if phase == "initial_deploy":
+                    raise MOD.RehearsalError("simulated failure")
+                runner.state["completed_phases"].append(phase)
+                runner._save()
+
+            with (
+                patch.object(runner, "_run_phase", side_effect=fake_phase),
+                patch.object(runner, "_dispatch_rehearsal", side_effect=AssertionError("must not auto-destroy")),
+            ):
+                rc = runner.run()
+            self.assertEqual(rc, 1)
+            assert runner.paths is not None
+            saved = json.loads(runner.paths.state_file.read_text(encoding="utf-8"))
+            self.assertEqual(saved["completed_phases"], ["preflight", "prod_baseline"])
+            self.assertIn("initial_deploy", saved["last_error"])
+
+    def test_audit_leftovers_detects_resources_and_falls_back_on_tailscale_403(self):
+        profile = {
+            "awsRegion": "eu-central-1",
+            "parameterPrefix": "/kurza-recovery-test",
+            "clusterName": "kurza-recovery-test",
+            "pocketHost": "auth.kurza.click",
+            "probeHost": "test.kurza.click",
+            "wafRuleRef": "kurza_test_pocket_id_enrollment",
+            "accounts": {
+                "external-dns": {
+                    "txtOwnerId": "kurza-recovery-test",
+                    "zones": [{"name": "kurza.click"}],
+                }
+            },
+            "tailscale": {
+                "nodeTag": "tag:kurza-test-cluster",
+                "operatorTag": "tag:kurza-test-k8s-operator",
+                "proxyTag": "tag:kurza-test-k8s-proxy",
+                "ingressTag": "tag:kurza-test-argocd",
+                "serviceName": "svc:argocd-rebuild",
+            },
+        }
+
+        def fake_http(method, url, **kwargs):
+            if url.endswith("/servers"):
+                return (200, {"servers": []})
+            if url.endswith("/volumes"):
+                return (200, {"volumes": [{"name": "leftover-vol"}]})
+            if "/zones?name=kurza.click" in url:
+                return (200, {"result": [{"id": "z1"}]})
+            if "/dns_records" in url:
+                return (200, {"result": [{"type": "TXT", "name": "a-auth.kurza.click", "content": "kurza-recovery-test"}]})
+            if "http_request_firewall_custom" in url:
+                return (200, {"result": {"rules": [{"ref": "kurza_test_pocket_id_enrollment"}]}})
+            if url.endswith("/oauth/token"):
+                return (200, {"access_token": "ts-tok"})
+            if "/devices" in url or "/services" in url:
+                return (403, {})
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with (
+            patch.object(MOD, "read_ssm_rehearsal_secret", return_value="secret"),
+            patch.object(MOD, "http_json", side_effect=fake_http),
+        ):
+            audit = MOD.audit_leftovers(profile, prompt_fn=lambda _: "y")
+
+        self.assertEqual(audit["hetzner"], {"servers": [], "volumes": ["leftover-vol"]})
+        self.assertEqual(audit["cloudflare"], {"dns_records": ["TXT a-auth.kurza.click"], "waf_rule_present": True})
+        self.assertEqual(audit["tailscale"], {"checked": "manual", "confirmed_clean": True})
+
+
+if __name__ == "__main__":
+    unittest.main()
