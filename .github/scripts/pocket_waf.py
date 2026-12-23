@@ -41,6 +41,14 @@ def hostname():
     return _file_hostname()
 
 
+def rule_ref():
+    return os.environ.get("WAF_RULE_REF", REF).strip() or REF
+
+
+def approval_annotation():
+    return os.environ.get("ENROLLMENT_ANNOTATION", APPROVAL).strip() or APPROVAL
+
+
 def rule(addresses, enabled):
     ips = set()
     for line in addresses.lstrip("\ufeff").splitlines():
@@ -61,7 +69,7 @@ def rule(addresses, enabled):
     exclusions = " and ".join(f"ip.src ne {ip}" for ip in sorted(ips))
     host = hostname()
     return {
-        "ref": os.environ.get("WAF_RULE_REF", REF),
+        "ref": rule_ref(),
         "description": os.environ.get("WAF_RULE_DESCRIPTION", "Pocket ID operator enrollment"),
         "action": "block",
         "expression": f'(lower(http.host) in {{"{host}" "{host}."}} and {exclusions})',
@@ -109,7 +117,8 @@ def api(method, path, body=None):
 
 def managed(ruleset):
     rules = ruleset.get("rules", []) if ruleset else []
-    matches = [item for item in rules if item.get("ref") == REF]
+    target_ref = rule_ref()
+    matches = [item for item in rules if item.get("ref") == target_ref]
     if len(matches) > 1:
         raise RuntimeError("Ambiguous enrollment rules")
     return matches[0] if matches else None
@@ -146,9 +155,10 @@ def get_claim():
 
 def record(claim, release):
     meta = claim["metadata"]
+    annotation = approval_annotation()
     patch = {"metadata": {"resourceVersion": meta["resourceVersion"],
                           "uid": meta["uid"],
-                          "annotations": {APPROVAL: meta["uid"] if release else None}}}
+                          "annotations": {annotation: meta["uid"] if release else None}}}
     subprocess.run(PVC + ["patch", "pvc", "pocket-id-data", "--type=merge",
                           "-p", json.dumps(patch)], check=True)
 
@@ -179,7 +189,8 @@ def run(mode):
     if mode == "restrict":
         if not claim or claim["metadata"]["uid"] != os.environ["CLAIM_UID"]:
             raise RuntimeError("Unexpected PVC. Check the restore target.")
-    if mode == "bootstrap" and claim and approved(claim):
+    annotation = approval_annotation()
+    if mode == "bootstrap" and claim and approved(claim, annotation=annotation):
         return
     ruleset = api("GET", ENTRY)
     current = managed(ruleset)
@@ -244,10 +255,11 @@ def verify():
     # Restriction must still be possible while the application is down.
     if claim["metadata"]["uid"] != uid:
         sys.exit("Pocket ID claim changed during verification.")
-    if not approved(claim):
+    annotation = approval_annotation()
+    if not approved(claim, annotation=annotation):
         if mode in {"release", "adopt", "reconcile-identity"}:
             sys.exit("Pocket ID approval was lost. Restrict access and inspect the claim.")
-        if mode == "restrict" and (claim["metadata"].get("annotations") or {}).get(APPROVAL):
+        if mode == "restrict" and (claim["metadata"].get("annotations") or {}).get(annotation):
             sys.exit("Unexpected approval after restriction")
         probe("setup", "403")
         probe(".well-known/openid-configuration", "403")
@@ -261,7 +273,7 @@ def verify():
     latest = get_claim()
     if mode != "restrict":
         stable_claim(latest, uid)
-    if not latest or latest["metadata"]["uid"] != uid or approved(latest) != result:
+    if not latest or latest["metadata"]["uid"] != uid or approved(latest, annotation=annotation) != result:
         sys.exit("Pocket ID claim or approval changed during public checks.")
     return result
 

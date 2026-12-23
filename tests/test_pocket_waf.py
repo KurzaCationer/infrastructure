@@ -185,3 +185,39 @@ class EnrollmentWorkflow(unittest.TestCase):
         for address in ("", "10.0.0.1", "1.1.1.1/24", "1.1.1.1 or true"):
             with self.assertRaises(ValueError):
                 waf.rule(address, True)
+
+    def test_env_overrides_apply_to_managed_record_and_verify(self):
+        env = {
+            "POCKET_HOST": "auth.kurza.click",
+            "WAF_RULE_REF": "kurza_test_pocket_id_enrollment",
+            "WAF_RULE_DESCRIPTION": "Pocket ID recovery test enrollment",
+            "ENROLLMENT_ANNOTATION": "infrastructure.kurza.click/enrolled-uid",
+            "MODE": "release",
+        }
+        with patch.dict(os.environ, env, clear=False):
+            prod_rule = {"ref": waf.REF, "id": "prod"}
+            test_rule = {**waf.rule(self.ip, True), "id": "test"}
+            self.assertEqual(waf.managed({"rules": [prod_rule, test_rule]}), test_rule)
+            self.assertIsNone(waf.managed({"rules": [prod_rule]}))
+
+            self.claim["metadata"]["annotations"] = {waf.APPROVAL: "one"}
+            with self.assertRaisesRegex(SystemExit, "approval"):
+                waf.verify()
+
+            self.claim["metadata"]["annotations"] = {"infrastructure.kurza.click/enrolled-uid": "one"}
+            with patch.object(waf, "probe") as probe:
+                self.assertTrue(waf.verify())
+                probe.assert_called_once_with(".well-known/openid-configuration", "200")
+
+
+class EnrollmentRecordOverrideTests(unittest.TestCase):
+    def test_record_uses_enrollment_annotation_override(self):
+        claim = {"metadata": {"uid": "one", "resourceVersion": "23"}}
+        with (
+            patch.dict(os.environ, {"ENROLLMENT_ANNOTATION": "infrastructure.kurza.click/enrolled-uid"}, clear=False),
+            patch.object(waf.subprocess, "run") as run,
+        ):
+            waf.record(claim, True)
+            patch_arg = run.call_args.args[0][-1]
+            self.assertIn('"infrastructure.kurza.click/enrolled-uid": "one"', patch_arg)
+            self.assertNotIn(waf.APPROVAL, patch_arg)

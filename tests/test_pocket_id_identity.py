@@ -136,6 +136,76 @@ class IdentityReconcileTests(PocketTestCase):
             ("GET", CLIENT_PATH), "state", ("GET", CLIENT_PATH), ("DELETE", CLIENT_PATH),
         ])
 
+    def test_recovery_test_profile_passes_tf_data_dir_and_profile_to_identity_helpers(self):
+        k = FakeKubectl({SECRET_KEY: {"data": {"api-key": b64(TOKEN)}}})
+        captured_envs = []
+        state_map = self.make_identity_state()
+
+        def fake_tf(cmd, **kwargs):
+            captured_envs.append((cmd[2], kwargs.get("env")))
+            tracked = "pocketid_group.argocd_admins\npocketid_client.argocd"
+            return subprocess.CompletedProcess(cmd, 0, tracked if cmd[2] == "state" else "", "")
+
+        def fake_api(url, key, method, path, **kwargs):
+            if path == GROUPS_PATH:
+                return {"data": [{"name": "argocd-admins", "id": GROUP_ID}]}
+            return {"id": "argocd", "name": "Argo CD"}
+
+        with (
+            patch.object(restore_mod, "require_tools"),
+            patch.object(restore_mod, "gh_variable_get", side_effect=["test-bucket", "eu-central-1"]),
+            patch.object(restore_mod, "tf_data_dir", return_value=self.tmp / "tf-identity"),
+            patch.object(restore_mod.subprocess, "run", side_effect=fake_tf),
+            patch.object(restore_mod, "read_state", return_value=state_map) as read_state,
+            patch.object(restore_mod, "port_forward_pocket_id", return_value=contextlib.nullcontext(BASE_URL)),
+            patch.object(restore_mod, "pocket_api_request", side_effect=fake_api),
+        ):
+            restore_mod.reconcile_identity_for_fresh_rebuild(
+                k, REPO_ROOT, "owner/repo", [{"argocd_admins_group_id": GROUP_ID}],
+                secret_payload={"argocd_oidc_client_secret": "oidc-secret"},
+                profile="recovery-test",
+            )
+        read_state.assert_called_once_with("identity", profile="recovery-test")
+        for step, env in captured_envs:
+            self.assertEqual(env["TF_DATA_DIR"], str(self.tmp / "tf-identity"), step)
+
+    def test_assume_yes_skips_replace_prompt_and_keeps_tf_env(self):
+        k = FakeKubectl({SECRET_KEY: {"data": {"api-key": b64(TOKEN)}}})
+        captured_envs = []
+        tracked = ""
+
+        def fake_tf(cmd, **kwargs):
+            nonlocal tracked
+            captured_envs.append((cmd[2], kwargs.get("env")))
+            if cmd[2] == "import":
+                tracked = "pocketid_group.argocd_admins"
+            return subprocess.CompletedProcess(cmd, 0, tracked if cmd[2] == "state" else "", "")
+
+        def fake_api(url, key, method, path, **kwargs):
+            if path == GROUPS_PATH:
+                return {"data": [{"name": "argocd-admins", "id": GROUP_ID}]}
+            if method == "GET" and path == CLIENT_PATH:
+                return {"id": "argocd", "name": "Argo CD"}
+            return None
+
+        with (
+            patch.object(restore_mod, "require_tools"),
+            patch.object(restore_mod, "gh_variable_get", side_effect=["test-bucket", "eu-central-1"]),
+            patch.object(restore_mod, "tf_data_dir", return_value=self.tmp / "tf-identity"),
+            patch.object(restore_mod.subprocess, "run", side_effect=fake_tf),
+            patch.object(restore_mod, "port_forward_pocket_id", return_value=contextlib.nullcontext(BASE_URL)),
+            patch.object(restore_mod, "pocket_api_request", side_effect=fake_api),
+            patch("builtins.input", side_effect=AssertionError("unexpected replace prompt")),
+        ):
+            restore_mod.reconcile_identity_for_fresh_rebuild(
+                k, REPO_ROOT, "owner/repo", [{"argocd_admins_group_id": GROUP_ID}],
+                secret_payload={"argocd_oidc_client_secret": "oidc-secret"},
+                profile="recovery-test",
+                assume_yes=True,
+            )
+        for step, env in captured_envs:
+            self.assertEqual(env["TF_DATA_DIR"], str(self.tmp / "tf-identity"), step)
+
     def test_retry_after_replacement_skips_duplicate_import_and_delete(self):
         self.run_identity(tracked="pocketid_group.argocd_admins", client_id=None)
         self.assertEqual((self.prompts, self.events), (0, ["init", "state", ("GET", CLIENT_PATH)]))

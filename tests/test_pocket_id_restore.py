@@ -317,6 +317,16 @@ class AccessControlTests(PocketTestCase):
             self.assertEqual(restore_mod.main(["--release-only", "--repository", "owner/repo"]), 0)
         dispatch.assert_called_once_with("owner/repo", action="release", claim_uid="one", maintenance_run="", profile="production", ref="main")
 
+    def test_release_only_yes_skips_prompt(self):
+        k = FakeKubectl({PVC_KEY: [pvc_claim(), pvc_claim(), pvc_claim(approved=True)]})
+        with (
+            patch_restore_cli(k),
+            patch.object(restore_mod, "dispatch_and_watch_enrollment") as dispatch,
+            patch("builtins.input", side_effect=AssertionError("unexpected prompt")),
+        ):
+            self.assertEqual(restore_mod.main(["--release-only", "--yes", "--repository", "owner/repo"]), 0)
+        dispatch.assert_called_once_with("owner/repo", action="release", claim_uid="one", maintenance_run="", profile="production", ref="main")
+
     def test_restrict_even_without_approval_and_never_release_replacement(self):
         claim = pvc_claim()
         k = FakeKubectl({PVC_KEY: claim})
