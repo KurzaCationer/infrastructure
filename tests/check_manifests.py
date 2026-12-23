@@ -382,6 +382,10 @@ def check_dmc_init(resources):
     require("https://github.com/KurzaCationer/dmc-state" in cm["install.ps1"], "install.ps1 wrapper missing dmc-state default")
     require("https://init.kurza.nl/sh" in cm["index.html"] and "https://init.kurza.nl/ps1" in cm["index.html"],
             "index.html missing init.kurza.nl bootstrap commands")
+    for marker in ('data-platform-btn="linux"', 'data-platform-btn="powershell"', 'data-platform-btn="cmd"', 'id="toggle-all"'):
+        require(marker in cm["index.html"], f"index.html missing platform control {marker}")
+    require("try_files /index.html =404;" in cm["nginx.conf"] and "alias /srv/www/index.html;" not in cm["nginx.conf"],
+            "nginx.conf must serve / via root + try_files instead of alias to avoid 500 ENOTDIR")
 
 
 def check_legacy_migration(argocd_url):
