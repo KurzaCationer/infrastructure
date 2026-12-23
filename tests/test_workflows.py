@@ -30,11 +30,16 @@ class WorkflowTests(unittest.TestCase):
     def test_validate_accepts_stacked_prs_and_graphite_queue_without_cloud_identity(self):
         validate = workflow("validate")
         self.assertEqual(validate["permissions"], {"contents": "read"})
-        for job in validate["jobs"].values():
+        for name, job in validate["jobs"].items():
             self.assertNotIn("environment", job)
-            self.assertNotIn("permissions", job)
+            if name == "stack-gate":
+                self.assertEqual(job["permissions"], {"contents": "read", "pull-requests": "read"})
+                self.assertEqual(job["uses"], "./.github/workflows/_stack-ci-gate.yml")
+                self.assertEqual(job["if"], "${{ !github.event.deleted }}")
+            else:
+                self.assertNotIn("permissions", job)
         self.assertEqual(set(validate["on"]), {"pull_request", "push", "workflow_dispatch"})
-        self.assertEqual(validate["on"]["push"]["branches"], ["gtmq_*"])
+        self.assertEqual(validate["on"]["push"]["branches"], ["main", "gtmq_*"])
         self.assertEqual(validate["on"]["pull_request"], {
             "types": ["opened", "reopened", "synchronize"],
             "branches-ignore": ["graphite-base/**", "**/graphite-base/**"],
@@ -45,7 +50,11 @@ class WorkflowTests(unittest.TestCase):
     def test_validate_preserves_each_required_check_and_defaults_to_full_coverage(self):
         jobs = workflow("validate")["jobs"]
         changes = jobs["changes"]
-        self.assertEqual(changes["if"], "github.event_name == 'pull_request'")
+        self.assertEqual(changes["needs"], "stack-gate")
+        self.assertEqual(
+            changes["if"],
+            "${{ !cancelled() && github.event_name == 'pull_request' && needs.stack-gate.outputs.should-run != 'false' }}",
+        )
         self.assertEqual(changes["steps"][0]["with"]["fetch-depth"], "2")
         for key in ("foundation", "cluster", "bootstrap", "identity", "manifests", "render"):
             self.assertEqual(changes["outputs"][key], "${{ steps.select.outputs." + key + " }}")
@@ -53,9 +62,12 @@ class WorkflowTests(unittest.TestCase):
                 continue
             job = jobs[key]
             self.assertEqual(job.get("name", key), "manifests" if key == "manifests" else f"Validate {key}")
-            self.assertEqual(job["needs"], "changes")
-            self.assertEqual(job["if"], "${{ !cancelled() && !github.event.deleted && needs.changes.outputs."
-                             + key + " != 'false' }}")
+            self.assertEqual(job["needs"], ["stack-gate", "changes"])
+            self.assertEqual(
+                job["if"],
+                "${{ !cancelled() && !github.event.deleted && needs.stack-gate.outputs.should-run != 'false' "
+                "&& needs.changes.outputs." + key + " != 'false' }}",
+            )
         for index, name in enumerate(("foundation", "cluster", "bootstrap", "identity")):
             self.assertEqual(jobs[name]["env"]["LAYER"], f"{index:02d}-{name}")
             self.assertEqual(jobs[name]["steps"], jobs["foundation"]["steps"])
@@ -64,6 +76,25 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("if", steps[1])
         for step in steps[2:]:
             self.assertEqual(step["if"], "needs.changes.outputs.render != 'false'")
+        ci_required = jobs["ci-required"]
+        self.assertEqual(ci_required["name"], "CI Required")
+        self.assertEqual(
+            ci_required["needs"],
+            ["stack-gate", "changes", "foundation", "cluster", "bootstrap", "identity", "manifests"],
+        )
+        self.assertEqual(ci_required["if"], "${{ always() && !cancelled() && !github.event.deleted }}")
+
+    def test_stack_ci_gate_and_retrigger_preserve_invariants(self):
+        gate = workflow("_stack-ci-gate")
+        self.assertEqual(list(gate["on"]), ["workflow_call"])
+        self.assertEqual(gate["permissions"], {"contents": "read", "pull-requests": "read"})
+        gate_text = (GITHUB / "workflows" / "_stack-ci-gate.yml").read_text(encoding="utf-8")
+        self.assertNotIn("actions/checkout", gate_text)
+
+        retrigger = workflow("stack-ci-retrigger")
+        self.assertEqual(retrigger["on"]["pull_request"]["types"], ["edited", "labeled"])
+        self.assertEqual(retrigger["permissions"], {"contents": "read", "pull-requests": "read"})
+        self.assertEqual(retrigger["jobs"]["retrigger"]["env"]["TARGET_WORKFLOWS"], "validate.yml")
 
     def test_automatic_deploy_excludes_only_unrelated_infrastructure_inputs(self):
         paths = workflow("deploy")["on"]["push"]["paths"]

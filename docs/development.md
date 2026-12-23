@@ -21,11 +21,13 @@ PowerShell users can run the Python suite with `$env:PYTHONPATH = '.github/scrip
 
 The full [Validate](../.github/workflows/validate.yml) suite checks four Terraform roots and the manifests. The image check verifies the module’s bundle against an independent digest without running Packer. Passing checks do not prove live access, upgrades or [disaster recovery](platform.md#how-to-measure-recovery).
 
-## Validation on a Graphite stack
+## Validation on a stacked PR (`gh stack` / Graphite migration)
 
-Each PR, including a draft, runs on open, reopen and head updates. A restack can update several PRs. A newer run cancels only the older run for that PR. Changing a title or marking a draft ready doesn't trigger another run. [Graphite's temporary base branches](https://graphite.com/docs/setup-recommended-ci-settings) are excluded.
+Each PR, including a draft, runs on open, reopen and head updates. A restack can update several PRs. A newer run cancels only the older run for that PR. Changing a title or marking a draft ready doesn't trigger another run directly in [Validate](../.github/workflows/validate.yml) (to prevent skipped runs on metadata edits from overwriting failing required checks). Legacy [Graphite temporary base branches](https://graphite.com/docs/setup-recommended-ci-settings) remain excluded during migration.
 
-The [change selector](../.github/scripts/validation_changes.py) compares GitHub's test merge with its first parent, the PR's immediate base. For a documentation change stacked on a cluster change, the upper PR only runs the comparison. GitHub still reports all five required checks. Keep the conditions on individual jobs because [filtering out the entire workflow can leave required checks pending](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks#handling-skipped-but-required-checks).
+The reusable [Stack CI Gate](../.github/workflows/_stack-ci-gate.yml) skips redundant validation on mid-stack `gh stack` PRs while running validation on the bottom PR (`position == 1`), top PR (`position == size`), and all standalone or non-`gh-stack` PRs (fail-safe). To force validation on a skipped mid-stack PR, add the `run-ci` label (re-triggered automatically when `STACK_CI_RERUN_TOKEN` is configured for [Stack CI Retrigger](../.github/workflows/stack-ci-retrigger.yml), or via **Re-run all jobs**).
+
+On PRs that pass the stack gate, the [change selector](../.github/scripts/validation_changes.py) compares GitHub's test merge with its first parent, the PR's immediate base. For a documentation change stacked on a cluster change, the upper PR only runs the comparison. GitHub still reports all five static checks plus the `CI Required` summary check. Keep the conditions on individual jobs because [filtering out the entire workflow can leave required checks pending](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks#handling-skipped-but-required-checks).
 
 | Change | Work selected |
 | --- | --- |
@@ -34,9 +36,9 @@ The [change selector](../.github/scripts/validation_changes.py) compares GitHub'
 | Environment profiles | Cluster, bootstrap, identity and manifests |
 | Argo CD | Manifests. Shared Argo CD values and the Pocket ID hostname also select bootstrap. |
 | Scripts, workflows or tests | Python tests in `manifests`. Changes to rendering inputs also run Terraform and Helm. |
-| Shared validation logic, unknown paths or an uncertain comparison | Full suite |
+| Shared validation logic (`validate.yml`, `_stack-ci-gate.yml`, `validation_changes.py`), unknown paths or an uncertain comparison | Full suite |
 
-Keep the selector and its tests up to date when adding cross-directory dependencies. Manual Validate runs and Graphite queue pushes to `gtmq_*` run the full suite. Deleting a queue branch starts no jobs.
+Keep the selector and its tests up to date when adding cross-directory dependencies. Manual Validate runs, pushes to `main`, and legacy Graphite queue pushes to `gtmq_*` run the full suite. Deleting a queue branch starts no jobs.
 
 ## After a stack merge
 
