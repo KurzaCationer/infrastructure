@@ -158,6 +158,9 @@ jobs:
         run: |
           echo "STATUS=$STATUS" >> "$GITHUB_ENV"
           echo "Deploying \`$REVISION\` (profile \`$PROFILE\`) from \`$STATUS\`" >> "$GITHUB_STEP_SUMMARY"
+      - name: Check Hetzner CAX21 availability (recovery-test fresh install)
+        if: steps.prepare.outputs.allowed == 'true' && inputs.profile == 'recovery-test' && steps.prepare.outputs.status != 'enabled'
+        run: python3 .github/scripts/hetzner_availability.py --mode ci --locations "$LOCATION_CANDIDATES"
       - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
         if: steps.prepare.outputs.allowed == 'true'
         with:

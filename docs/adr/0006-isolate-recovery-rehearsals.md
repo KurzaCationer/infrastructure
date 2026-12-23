@@ -1,6 +1,6 @@
 # Isolate recovery rehearsals with same-account prefixing and GitHub Environments
 
-Live **Recovery rehearsals** run from this repository against a single-zone test domain (`kurza.click`: `auth.kurza.click` for **Shared sign-in**, optional `test.kurza.click` probe) using the GitHub Environment `recovery-test` (with a required manual reviewer gate) and concurrency lock `terraform-test`, alongside an unattended `main`-only `production` environment (`terraform-deploy`). Rehearsals share the AWS account and Tailscale tailnet with production, isolated by dedicated resources instead of separate accounts or a fork:
+Live **Recovery rehearsals** run from this repository against a single-zone test domain (`kurza.click`: `auth.kurza.click` for **Shared sign-in**, optional `test.kurza.click` probe) using the GitHub Environment `recovery-test` (without a manual reviewer gate, gated instead by a `radar.iodev.org/cloud-status` `cax21` availability preflight and capacity fallback) and concurrency lock `terraform-test`, alongside an unattended `main`-only `production` environment (`terraform-deploy`). Rehearsals share the AWS account and Tailscale tailnet with production, isolated by dedicated resources instead of separate accounts or a fork:
 
 - **AWS Foundation**: a second local-only `00-foundation` instance with its own state bucket (using the standard `foundation/terraform.tfstate` key), backup bucket, SSM parameter prefix, IAM role/user/policies, and offline `age` key.
 - **Tailscale**: distinct tags, operator/proxy names, federated OAuth identities, ACL grants denying access to production endpoints, and a separate service (`svc:argocd-rebuild`) so backends can never pool with `svc:argocd`.
@@ -12,7 +12,7 @@ Live **Recovery rehearsals** run from this repository against a single-zone test
 - **Separate AWS account and/or Tailscale tailnet**: Dropped for now to avoid extra account management and console overhead while IAM path/bucket policies, distinct Tailscale tags/services, and ACL grants provide isolation at `$0` extra cost. Revisit if any tailnet grant cannot be cleanly isolated.
 - **Separate repository fork or long-lived branch**: Rejected because it drifts from `main` and cannot faithfully rehearse the exact commit (including Graphite stacked PR branches) being verified.
 - **Dynamic `foundation-rehearsal/` state key prefix**: Unnecessary because the rehearsal already uses its own isolated S3 state bucket, so keeping `foundation/terraform.tfstate` preserves exact parity between production and rehearsal layouts.
-- **Local `recovery-test` applies of cluster/bootstrap/identity**: Rejected because bypassing the `recovery-test` manual gate, concurrency lock, and OIDC environment increases the risk of accidental or colliding runs. Reading `environments/recovery-test.json` locally remains allowed for validation and `00-foundation` setup.
+- **Local `recovery-test` applies of cluster/bootstrap/identity**: Rejected because bypassing the `recovery-test` concurrency lock, CI isolation checks, and OIDC environment increases the risk of accidental or colliding runs. Reading `environments/recovery-test.json` locally remains allowed for validation and `00-foundation` setup.
 
 ## Consequences
 

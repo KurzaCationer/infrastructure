@@ -227,8 +227,9 @@ Next manual steps (never automated by this script):
    `TS_NODE_CLIENT_ID`, `TS_NODE_AUDIENCE`, and secret `POCKET_OPERATOR_IP`.
 5. Paste the public `age` recipient (`{recipient}`) into `environments/recovery-test.json` as
    `"pocketBackupAgeRecipient"` (keep the private key strictly offline!).
-6. Create the `{DEFAULT_ENVIRONMENT}` GitHub Environment with a required reviewer gate before
-   dispatching `.github/workflows/recovery-test.yml`.
+6. Create the `{DEFAULT_ENVIRONMENT}` GitHub Environment (without a required reviewer gate;
+   rehearsal deploys run the Hetzner availability preflight) before dispatching
+   `.github/workflows/recovery-test.yml`.
 """
 
 
