@@ -107,6 +107,19 @@ python3 scripts/restore-pocket-id.py --identity /path/to/pocket-id-backup.agekey
 
 Run sudden-loss **Recovery rehearsals** against the isolated `recovery-test` environment (`kurza.click`: `auth.kurza.click`, `test.kurza.click`, `svc:argocd-rebuild`) via [Recovery test](../.github/workflows/recovery-test.yml) while production keeps serving traffic. See [ADR 0006](adr/0006-isolate-recovery-rehearsals.md) and [setup](setup.md#4-set-github-actions-inputs).
 
+### Single-script runner (recommended)
+
+```bash
+python3 scripts/run-recovery-test.py --dry-run
+python3 scripts/run-recovery-test.py
+# Resume after a failure or Ctrl-C (never auto-destroys):
+python3 scripts/run-recovery-test.py --resume <run-id>
+```
+
+[run-recovery-test.py](../scripts/run-recovery-test.py) orchestrates the full sequence below from a single pushed ref (with `--ref` to override), takes one upfront confirmation, runs the `radar.iodev.org/cloud-status` `cax21` availability check before provisioning and server deletion, pauses only for browser passkey/SSO checks and manual WAF/`svc:argocd` spot-checks, saves checkpoints and reports under `~/pocket-id-backups/rehearsal-runs/<run-id>/`, and prints a ready-to-paste RTO snippet for [platform.md](platform.md#how-to-measure-recovery).
+
+### Manual step reference
+
 1. **Install rehearsal platform.** Dispatch **Recovery test** with `action=deploy` (default `location=auto` tries `cax21` in `nbg1` → `fsn1` → `hel1` on capacity failures only while cluster state stays empty). Verify Argo CD sync, SSO, TLS, proxied HTTPS on `test.kurza.click`, origin restrictions, and WAF denial.
 2. **Enroll test passkey and back up.** Enroll a test passkey on `auth.kurza.click`, run **Recovery test** with `action=backup`, and verify the archive offline against the rehearsal states and `~/pocket-id-backups/recovery-test.agekey`.
 3. **Simulate sudden loss.** Delete only the rehearsal Hetzner server directly (leaving test S3 state, backups, SSM, DNS, WAF, and tailnet records intact) and confirm the rehearsal Kubernetes API is unreachable.
