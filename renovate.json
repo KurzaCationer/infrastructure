@@ -113,8 +113,8 @@
     {
       "description": "Review Pocket ID and provider major upgrades together before deployment",
       "matchPackageNames": [
-        "irashack/pocketid",
-        "registry.terraform.io/irashack/pocketid",
+        "pocket-id/pocketid",
+        "registry.terraform.io/pocket-id/pocketid",
         "ghcr.io/pocket-id/pocket-id"
       ],
       "matchUpdateTypes": [

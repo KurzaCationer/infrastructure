@@ -65,7 +65,6 @@ run "provision_sso" {
       pocketid_client.argocd.launch_url == "https://argocd.test.ts.net" &&
       pocketid_client.argocd.pkce_enabled &&
       !pocketid_client.argocd.is_public &&
-      pocketid_client.argocd.is_group_restricted &&
       pocketid_client.argocd.allowed_user_groups == toset([pocketid_group.argocd_admins.id])
     )
     error_message = "Argo CD must use a confidential PKCE client restricted to its administrator group and private callback."

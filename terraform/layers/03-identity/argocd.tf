@@ -15,9 +15,7 @@ resource "pocketid_client" "argocd" {
   launch_url          = local.argocd_url
   is_public           = false
   pkce_enabled        = true
-  is_group_restricted = true
   allowed_user_groups = [pocketid_group.argocd_admins.id]
-  generate_secret     = true
 
   lifecycle {
     precondition {
