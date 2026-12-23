@@ -32,39 +32,46 @@ data:
         listen [::]:8080;
         server_name _;
 
+        root /srv/www;
+
         add_header X-Content-Type-Options "nosniff" always;
         add_header Referrer-Policy "no-referrer" always;
         add_header X-Frame-Options "DENY" always;
         add_header Cache-Control "public, max-age=300" always;
 
         location = / {
+          types {}
           default_type text/html;
           charset utf-8;
-          alias /srv/www/index.html;
+          try_files /index.html =404;
         }
 
         location = /sh {
+          types {}
           default_type text/plain;
           charset utf-8;
-          alias /srv/www/install.sh;
+          try_files /install.sh =404;
         }
 
         location = /install.sh {
+          types {}
           default_type text/plain;
           charset utf-8;
-          alias /srv/www/install.sh;
+          try_files /install.sh =404;
         }
 
         location = /ps1 {
+          types {}
           default_type text/plain;
           charset utf-8;
-          alias /srv/www/install.ps1;
+          try_files /install.ps1 =404;
         }
 
         location = /install.ps1 {
+          types {}
           default_type text/plain;
           charset utf-8;
-          alias /srv/www/install.ps1;
+          try_files /install.ps1 =404;
         }
 
         location = /healthz {
@@ -136,69 +143,569 @@ data:
       <meta charset="utf-8">
       <meta name="viewport" content="width=device-width, initial-scale=1">
       <title>dmc init — {{ .Values.host }}</title>
+      <script>document.documentElement.classList.add('js');</script>
       <style>
-        :root { color-scheme: light dark; }
+        :root {
+          color-scheme: light dark;
+          --bg: #f6f7f9;
+          --surface: #ffffff;
+          --surface-subtle: #f1f3f6;
+          --border: #dfe3ea;
+          --text: #111827;
+          --muted: #5b6474;
+          --accent: #2563eb;
+          --accent-soft: rgba(37, 99, 235, 0.1);
+          --code-bg: #0f172a;
+          --code-text: #f1f5f9;
+          --code-prompt: #60a5fa;
+          --ok: #16a34a;
+          --shadow: 0 10px 30px rgba(15, 23, 42, 0.06);
+        }
+        @media (prefers-color-scheme: dark) {
+          :root {
+            --bg: #0b0f17;
+            --surface: #121826;
+            --surface-subtle: #192234;
+            --border: #263147;
+            --text: #f3f6fc;
+            --muted: #9aa6bd;
+            --accent: #60a5fa;
+            --accent-soft: rgba(96, 165, 250, 0.14);
+            --code-bg: #090d16;
+            --code-text: #e6edf7;
+            --code-prompt: #60a5fa;
+            --ok: #4ade80;
+            --shadow: 0 12px 36px rgba(0, 0, 0, 0.42);
+          }
+        }
+        * { box-sizing: border-box; }
         body {
-          font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-          line-height: 1.55;
+          margin: 0;
+          min-height: 100vh;
+          display: flex;
+          flex-direction: column;
+          justify-content: center;
+          align-items: center;
+          padding: 2rem 1.25rem;
+          background: var(--bg);
+          color: var(--text);
+          font-family: system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif;
+          line-height: 1.5;
+        }
+        main {
+          width: 100%;
           max-width: 760px;
-          margin: 2.5rem auto;
-          padding: 0 1.25rem;
         }
-        h1 { font-size: 1.5rem; margin-bottom: 0.25rem; }
-        h2 { font-size: 1.05rem; margin-top: 1.75rem; margin-bottom: 0.4rem; }
-        p { margin: 0.4rem 0 0.85rem; opacity: 0.9; }
-        .label { font-size: 0.85rem; opacity: 0.75; margin: 0.5rem 0 0.2rem; }
-        pre {
-          padding: 0.75rem 0.9rem;
+        header {
+          margin-bottom: 1.5rem;
+        }
+        .meta {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          gap: 0.6rem;
+          font-size: 0.85rem;
+          color: var(--muted);
+          margin-bottom: 0.5rem;
+        }
+        .pill {
+          display: inline-flex;
+          align-items: center;
+          gap: 0.35rem;
+          padding: 0.15rem 0.55rem;
+          border-radius: 999px;
+          background: var(--accent-soft);
+          color: var(--accent);
+          font-weight: 600;
+          font-size: 0.78rem;
+          letter-spacing: 0.01em;
+        }
+        h1 {
+          margin: 0;
+          font-size: clamp(1.45rem, 2.5vw, 1.85rem);
+          font-weight: 700;
+          letter-spacing: -0.02em;
+        }
+        .subtitle {
+          margin: 0.4rem 0 0;
+          color: var(--muted);
+          font-size: 0.96rem;
+        }
+        .subtitle a, footer a {
+          color: var(--text);
+          text-decoration: underline;
+          text-decoration-color: var(--border);
+          text-underline-offset: 3px;
+        }
+        .subtitle a:hover, footer a:hover {
+          color: var(--accent);
+          text-decoration-color: var(--accent);
+        }
+        .card {
+          background: var(--surface);
+          border: 1px solid var(--border);
+          border-radius: 14px;
+          box-shadow: var(--shadow);
+          overflow: hidden;
+        }
+        .toolbar {
+          display: none;
+          flex-wrap: wrap;
+          align-items: center;
+          justify-content: space-between;
+          gap: 0.75rem;
+          padding: 0.9rem 1.15rem;
+          border-bottom: 1px solid var(--border);
+          background: var(--surface-subtle);
+        }
+        .js .toolbar {
+          display: flex;
+        }
+        .btn-group {
+          display: inline-flex;
+          flex-wrap: wrap;
+          gap: 0.35rem;
+        }
+        button {
+          font: inherit;
+          cursor: pointer;
+          border: 1px solid transparent;
+          background: transparent;
+          color: var(--muted);
+          border-radius: 8px;
+          padding: 0.4rem 0.75rem;
+          font-size: 0.86rem;
+          font-weight: 500;
+          transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+        }
+        button:hover {
+          color: var(--text);
+          background: var(--surface);
+        }
+        button:focus-visible {
+          outline: 2px solid var(--accent);
+          outline-offset: 2px;
+        }
+        button[aria-selected="true"],
+        button[aria-pressed="true"] {
+          background: var(--surface);
+          color: var(--text);
+          border-color: var(--border);
+          box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+        }
+        .detected-dot {
+          display: none;
+          width: 6px;
+          height: 6px;
+          border-radius: 999px;
+          background: var(--accent);
+          margin-right: 0.35rem;
+          vertical-align: middle;
+        }
+        button[data-detected="true"] .detected-dot {
+          display: inline-block;
+        }
+        .channel-group {
+          background: var(--surface);
+          border: 1px solid var(--border);
+          border-radius: 9px;
+          padding: 0.15rem;
+          gap: 0.15rem;
+        }
+        .channel-group button {
+          padding: 0.25rem 0.6rem;
+          font-size: 0.8rem;
           border-radius: 6px;
-          border: 1px solid rgba(128, 128, 128, 0.35);
-          background: rgba(128, 128, 128, 0.1);
-          overflow-x: auto;
-          margin: 0.25rem 0 0.65rem;
         }
-        code { font-family: ui-monospace, SFMono-Regular, Consolas, Menlo, monospace; font-size: 0.9rem; }
-        ul { padding-left: 1.25rem; }
-        a { color: inherit; }
+        .channel-group button[aria-pressed="true"] {
+          background: var(--accent-soft);
+          color: var(--accent);
+          border-color: transparent;
+          box-shadow: none;
+        }
+        .panels {
+          padding: 1.25rem;
+          display: flex;
+          flex-direction: column;
+          gap: 1.25rem;
+        }
+        .panel[hidden], .variant[hidden] {
+          display: none;
+        }
+        .panel-head {
+          display: flex;
+          align-items: baseline;
+          justify-content: space-between;
+          gap: 0.75rem;
+          margin-bottom: 0.55rem;
+        }
+        .panel-title {
+          margin: 0;
+          font-size: 0.95rem;
+          font-weight: 600;
+        }
+        .panel-note {
+          font-size: 0.8rem;
+          color: var(--muted);
+        }
+        .variant-label {
+          font-size: 0.78rem;
+          font-weight: 600;
+          text-transform: uppercase;
+          letter-spacing: 0.04em;
+          color: var(--muted);
+          margin: 0.75rem 0 0.35rem;
+        }
+        .js .variant-label {
+          display: none;
+        }
+        .cmd-box {
+          display: flex;
+          align-items: center;
+          gap: 0.75rem;
+          padding: 0.85rem 0.95rem;
+          border-radius: 10px;
+          background: var(--code-bg);
+          color: var(--code-text);
+          border: 1px solid rgba(148, 163, 184, 0.2);
+        }
+        .prompt {
+          color: var(--code-prompt);
+          font-family: ui-monospace, SFMono-Regular, Consolas, Menlo, monospace;
+          font-size: 0.88rem;
+          user-select: none;
+          flex: 0 0 auto;
+        }
+        .cmd-box pre {
+          margin: 0;
+          overflow-x: auto;
+          flex: 1 1 auto;
+          scrollbar-width: thin;
+        }
+        .cmd-box code {
+          font-family: ui-monospace, SFMono-Regular, Consolas, Menlo, monospace;
+          font-size: 0.88rem;
+          white-space: pre;
+        }
+        .copy-btn {
+          display: none;
+          flex: 0 0 auto;
+          padding: 0.35rem 0.7rem;
+          font-size: 0.8rem;
+          color: #e2e8f0;
+          background: rgba(148, 163, 184, 0.16);
+          border: 1px solid rgba(148, 163, 184, 0.28);
+          border-radius: 7px;
+        }
+        .js .copy-btn {
+          display: inline-flex;
+          align-items: center;
+        }
+        .copy-btn:hover {
+          color: #ffffff;
+          background: rgba(148, 163, 184, 0.28);
+        }
+        .copy-btn[data-copied="true"] {
+          color: var(--ok);
+          border-color: var(--ok);
+        }
+        .alt-hint {
+          margin: 0.6rem 0 0;
+          font-size: 0.82rem;
+          color: var(--muted);
+        }
+        .alt-hint code {
+          font-family: ui-monospace, SFMono-Regular, Consolas, Menlo, monospace;
+          font-size: 0.8rem;
+          padding: 0.12rem 0.35rem;
+          border-radius: 5px;
+          background: var(--surface-subtle);
+          color: var(--text);
+        }
+        .card-footer {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          justify-content: space-between;
+          gap: 0.75rem;
+          padding: 0.8rem 1.25rem;
+          border-top: 1px solid var(--border);
+          background: var(--surface-subtle);
+          font-size: 0.84rem;
+          color: var(--muted);
+        }
+        .card-footer code {
+          font-family: ui-monospace, SFMono-Regular, Consolas, Menlo, monospace;
+          font-size: 0.82rem;
+          color: var(--text);
+          background: var(--surface);
+          border: 1px solid var(--border);
+          padding: 0.1rem 0.38rem;
+          border-radius: 5px;
+        }
+        .show-all-btn {
+          display: none;
+          padding: 0.3rem 0.65rem;
+          border: 1px solid var(--border);
+          background: var(--surface);
+          color: var(--text);
+          font-size: 0.82rem;
+        }
+        .js .show-all-btn {
+          display: inline-flex;
+        }
+        footer {
+          margin-top: 1.15rem;
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          justify-content: space-between;
+          gap: 0.75rem;
+          font-size: 0.82rem;
+          color: var(--muted);
+          padding: 0 0.25rem;
+        }
+        .links {
+          display: inline-flex;
+          flex-wrap: wrap;
+          gap: 0.85rem;
+        }
       </style>
     </head>
     <body>
-      <h1>Declarative Machine Config — Bootstrap</h1>
-      <p>
-        Personal bootstrap endpoint for
-        <a href="{{ .Values.stateRepoUrl }}">{{ .Values.stateRepoUrl }}</a>.
-        Downloads the SHA-256 verified <code>dmc</code> release binary and runs
-        <code>dmc init</code>.
-      </p>
+      <main>
+        <header>
+          <div class="meta">
+            <span class="pill">{{ .Values.host }}</span>
+            <span id="detected-label"></span>
+          </div>
+          <h1>Declarative Machine Config</h1>
+          <p class="subtitle">
+            Bootstrap <code>dmc</code> (SHA-256 verified) and initialize
+            <a href="{{ .Values.stateRepoUrl }}">dmc-state</a>.
+          </p>
+        </header>
 
-      <h2>Linux / CachyOS (sh, bash, zsh, fish)</h2>
-      <div class="label">Stable (default)</div>
-      <pre><code>curl -fsSL https://{{ .Values.host }}/sh | sh</code></pre>
-      <div class="label">Nightly</div>
-      <pre><code>curl -fsSL https://{{ .Values.host }}/sh | sh -s -- --nightly</code></pre>
+        <section class="card" aria-label="Bootstrap commands">
+          <div class="toolbar">
+            <div class="btn-group" role="tablist" aria-label="Platform">
+              <button type="button" role="tab" data-platform-btn="linux" aria-selected="false">
+                <span class="detected-dot" aria-hidden="true"></span>Linux / CachyOS
+              </button>
+              <button type="button" role="tab" data-platform-btn="powershell" aria-selected="false">
+                <span class="detected-dot" aria-hidden="true"></span>Windows · PowerShell
+              </button>
+              <button type="button" role="tab" data-platform-btn="cmd" aria-selected="false">
+                <span class="detected-dot" aria-hidden="true"></span>Windows · cmd.exe
+              </button>
+            </div>
+            <div class="btn-group channel-group" role="group" aria-label="Release channel">
+              <button type="button" data-channel-btn="stable" aria-pressed="true">Stable</button>
+              <button type="button" data-channel-btn="nightly" aria-pressed="false">Nightly</button>
+            </div>
+          </div>
 
-      <h2>Windows 11 — PowerShell</h2>
-      <div class="label">Stable (default)</div>
-      <pre><code>irm https://{{ .Values.host }}/ps1 | iex</code></pre>
-      <div class="label">Nightly</div>
-      <pre><code>$env:DMC_NIGHTLY='1'; irm https://{{ .Values.host }}/ps1 | iex</code></pre>
-      <div class="label">Nightly (explicit CLI flag)</div>
-      <pre><code>&amp; ([scriptblock]::Create((irm https://{{ .Values.host }}/ps1))) -Nightly</code></pre>
+          <div class="panels">
+            <article class="panel" data-platform="linux">
+              <div class="panel-head">
+                <h2 class="panel-title">Linux / CachyOS</h2>
+                <span class="panel-note">sh · bash · zsh · fish</span>
+              </div>
+              <div class="variant" data-channel="stable">
+                <div class="variant-label">Stable</div>
+                <div class="cmd-box">
+                  <span class="prompt" aria-hidden="true">$</span>
+                  <pre><code>curl -fsSL https://{{ .Values.host }}/sh | sh</code></pre>
+                  <button type="button" class="copy-btn" data-copy>Copy</button>
+                </div>
+              </div>
+              <div class="variant" data-channel="nightly">
+                <div class="variant-label">Nightly</div>
+                <div class="cmd-box">
+                  <span class="prompt" aria-hidden="true">$</span>
+                  <pre><code>curl -fsSL https://{{ .Values.host }}/sh | sh -s -- --nightly</code></pre>
+                  <button type="button" class="copy-btn" data-copy>Copy</button>
+                </div>
+              </div>
+            </article>
 
-      <h2>Windows 11 — Command Prompt (cmd.exe)</h2>
-      <div class="label">Stable (default)</div>
-      <pre><code>powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://{{ .Values.host }}/ps1 | iex"</code></pre>
-      <div class="label">Nightly</div>
-      <pre><code>powershell -NoProfile -ExecutionPolicy Bypass -Command "$env:DMC_NIGHTLY='1'; irm https://{{ .Values.host }}/ps1 | iex"</code></pre>
+            <article class="panel" data-platform="powershell">
+              <div class="panel-head">
+                <h2 class="panel-title">Windows 11 — PowerShell</h2>
+                <span class="panel-note">pwsh · Windows PowerShell</span>
+              </div>
+              <div class="variant" data-channel="stable">
+                <div class="variant-label">Stable</div>
+                <div class="cmd-box">
+                  <span class="prompt" aria-hidden="true">PS&gt;</span>
+                  <pre><code>irm https://{{ .Values.host }}/ps1 | iex</code></pre>
+                  <button type="button" class="copy-btn" data-copy>Copy</button>
+                </div>
+              </div>
+              <div class="variant" data-channel="nightly">
+                <div class="variant-label">Nightly</div>
+                <div class="cmd-box">
+                  <span class="prompt" aria-hidden="true">PS&gt;</span>
+                  <pre><code>$env:DMC_NIGHTLY='1'; irm https://{{ .Values.host }}/ps1 | iex</code></pre>
+                  <button type="button" class="copy-btn" data-copy>Copy</button>
+                </div>
+                <p class="alt-hint">
+                  Or via explicit flag:
+                  <code>&amp; ([scriptblock]::Create((irm https://{{ .Values.host }}/ps1))) -Nightly</code>
+                </p>
+              </div>
+            </article>
 
-      <h2>Direct Script Endpoints</h2>
-      <ul>
-        <li><a href="/sh">/sh</a> (alias <a href="/install.sh">/install.sh</a>) — POSIX shell bootstrap wrapper</li>
-        <li><a href="/ps1">/ps1</a> (alias <a href="/install.ps1">/install.ps1</a>) — PowerShell bootstrap wrapper</li>
-      </ul>
+            <article class="panel" data-platform="cmd">
+              <div class="panel-head">
+                <h2 class="panel-title">Windows 11 — Command Prompt</h2>
+                <span class="panel-note">cmd.exe</span>
+              </div>
+              <div class="variant" data-channel="stable">
+                <div class="variant-label">Stable</div>
+                <div class="cmd-box">
+                  <span class="prompt" aria-hidden="true">&gt;</span>
+                  <pre><code>powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://{{ .Values.host }}/ps1 | iex"</code></pre>
+                  <button type="button" class="copy-btn" data-copy>Copy</button>
+                </div>
+              </div>
+              <div class="variant" data-channel="nightly">
+                <div class="variant-label">Nightly</div>
+                <div class="cmd-box">
+                  <span class="prompt" aria-hidden="true">&gt;</span>
+                  <pre><code>powershell -NoProfile -ExecutionPolicy Bypass -Command "$env:DMC_NIGHTLY='1'; irm https://{{ .Values.host }}/ps1 | iex"</code></pre>
+                  <button type="button" class="copy-btn" data-copy>Copy</button>
+                </div>
+              </div>
+            </article>
+          </div>
 
-      <h2>After <code>dmc init</code></h2>
-      <pre><code>dmc diff
-    dmc sync</code></pre>
+          <div class="card-footer">
+            <button type="button" class="show-all-btn" id="toggle-all" aria-pressed="false">
+              Show all platforms
+            </button>
+            <span>After init: <code>dmc diff</code> &rarr; <code>dmc sync</code></span>
+          </div>
+        </section>
+
+        <footer>
+          <div class="links">
+            <span>Scripts:</span>
+            <a href="/sh">/sh</a>
+            <a href="/install.sh">/install.sh</a>
+            <a href="/ps1">/ps1</a>
+            <a href="/install.ps1">/install.ps1</a>
+          </div>
+          <a href="{{ .Values.stateRepoUrl }}">State Repository</a>
+        </footer>
+      </main>
+
+      <script>
+        (function () {
+          function detectPlatform() {
+            var hint = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || navigator.userAgent || '';
+            var lower = hint.toLowerCase();
+            if (lower.indexOf('win') !== -1) return 'powershell';
+            return 'linux';
+          }
+
+          var detected = detectPlatform();
+          var state = {
+            platform: detected,
+            channel: 'stable',
+            showAll: false
+          };
+
+          var platformButtons = document.querySelectorAll('[data-platform-btn]');
+          var channelButtons = document.querySelectorAll('[data-channel-btn]');
+          var panels = document.querySelectorAll('.panel[data-platform]');
+          var toggleAllBtn = document.getElementById('toggle-all');
+          var detectedLabel = document.getElementById('detected-label');
+
+          if (detectedLabel) {
+            detectedLabel.textContent = 'Detected: ' + (detected === 'powershell' ? 'Windows' : 'Linux / POSIX');
+          }
+          platformButtons.forEach(function (btn) {
+            if (btn.getAttribute('data-platform-btn') === detected) {
+              btn.setAttribute('data-detected', 'true');
+            }
+          });
+
+          function render() {
+            platformButtons.forEach(function (btn) {
+              var id = btn.getAttribute('data-platform-btn');
+              btn.setAttribute('aria-selected', String(!state.showAll && id === state.platform));
+            });
+            channelButtons.forEach(function (btn) {
+              var ch = btn.getAttribute('data-channel-btn');
+              btn.setAttribute('aria-pressed', String(ch === state.channel));
+            });
+            panels.forEach(function (panel) {
+              var id = panel.getAttribute('data-platform');
+              panel.hidden = !state.showAll && id !== state.platform;
+              panel.querySelectorAll('.variant[data-channel]').forEach(function (variant) {
+                variant.hidden = variant.getAttribute('data-channel') !== state.channel;
+              });
+            });
+            if (toggleAllBtn) {
+              toggleAllBtn.setAttribute('aria-pressed', String(state.showAll));
+              toggleAllBtn.textContent = state.showAll ? 'Show current platform only' : 'Show all platforms';
+            }
+          }
+
+          platformButtons.forEach(function (btn) {
+            btn.addEventListener('click', function () {
+              state.platform = btn.getAttribute('data-platform-btn');
+              state.showAll = false;
+              render();
+            });
+          });
+
+          channelButtons.forEach(function (btn) {
+            btn.addEventListener('click', function () {
+              state.channel = btn.getAttribute('data-channel-btn');
+              render();
+            });
+          });
+
+          if (toggleAllBtn) {
+            toggleAllBtn.addEventListener('click', function () {
+              state.showAll = !state.showAll;
+              render();
+            });
+          }
+
+          document.querySelectorAll('[data-copy]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+              var code = btn.parentElement && btn.parentElement.querySelector('code');
+              if (!code) return;
+              var text = code.textContent;
+              var markCopied = function () {
+                btn.textContent = 'Copied';
+                btn.setAttribute('data-copied', 'true');
+                clearTimeout(btn._t);
+                btn._t = setTimeout(function () {
+                  btn.textContent = 'Copy';
+                  btn.removeAttribute('data-copied');
+                }, 1600);
+              };
+              if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(text).then(markCopied).catch(function () {});
+              } else {
+                var ta = document.createElement('textarea');
+                ta.value = text;
+                ta.style.position = 'fixed';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.select();
+                try { document.execCommand('copy'); markCopied(); } catch (e) {}
+                document.body.removeChild(ta);
+              }
+            });
+          });
+
+          render();
+        })();
+      </script>
     </body>
     </html>
