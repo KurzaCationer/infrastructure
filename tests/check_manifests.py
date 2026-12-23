@@ -355,6 +355,35 @@ def check_tailscale_operator(apps, ts_chart, ts_platform):
             "Unexpected Argo CD Tailscale Ingress")
 
 
+def check_dmc_init(resources):
+    route = one(resources, "HTTPRoute", "dmc-init")
+    require(
+        route["metadata"]["namespace"] == "declarative-machine-config"
+        and route["spec"]["hostnames"] == ["init.kurza.nl"]
+        and route["spec"]["parentRefs"][0]["sectionName"] == "kurza-nl-https"
+        and route["metadata"]["labels"].get("infrastructure.kurza.nl/public-dns") == "true",
+        "Unexpected declarative-machine-config HTTPRoute",
+    )
+    policy = one(resources, "NetworkPolicy", "dmc-init-ingress")
+    require(
+        policy["metadata"]["namespace"] == "declarative-machine-config"
+        and set(policy["spec"]["policyTypes"]) == {"Ingress", "Egress"}
+        and policy["spec"]["egress"] == []
+        and policy["spec"]["ingress"] == [{
+            "from": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "traefik"}}}],
+            "ports": [{"protocol": "TCP", "port": 8080}],
+        }],
+        "Unexpected declarative-machine-config NetworkPolicy",
+    )
+    cm = one(resources, "ConfigMap", "dmc-init-static")["data"]
+    for key in ("nginx.conf", "index.html", "install.sh", "install.ps1"):
+        require(key in cm and bool(cm[key].strip()), f"Missing {key} in dmc-init-static ConfigMap")
+    require("https://github.com/KurzaCationer/dmc-state" in cm["install.sh"], "install.sh wrapper missing dmc-state default")
+    require("https://github.com/KurzaCationer/dmc-state" in cm["install.ps1"], "install.ps1 wrapper missing dmc-state default")
+    require("https://init.kurza.nl/sh" in cm["index.html"] and "https://init.kurza.nl/ps1" in cm["index.html"],
+            "index.html missing init.kurza.nl bootstrap commands")
+
+
 def check_legacy_migration(argocd_url):
     """Ensure argocd/root renders identically with the live cluster's legacy 4-key valuesObject."""
     legacy_values = {
@@ -372,6 +401,7 @@ def check_legacy_migration(argocd_url):
     app_names = {a["metadata"]["name"] for a in apps if a["kind"] == "Application"}
     require("external-dns-melanie" in app_names, "Legacy migration dropped external-dns-melanie")
     require("showcase-portfolio" in app_names, "Legacy migration dropped showcase-portfolio")
+    require("declarative-machine-config" in app_names, "Legacy migration dropped declarative-machine-config")
     require("rehearsal-probe" not in app_names, "Legacy migration must not include rehearsal-probe")
     one(apps, "AppProject", "showcase")
     for app in apps:
@@ -401,6 +431,8 @@ def check_legacy_migration(argocd_url):
     require(mappings(pocket, "pocket-id", "pocket-id") == POCKET_KEYS, "Legacy migration swapped Pocket ID keys")
     require(one(pocket, "HTTPRoute", "pocket-id")["spec"]["hostnames"] == ["auth.kurza.nl"],
             "Legacy migration changed Pocket ID hostname")
+    dmc_init = children(apps, "declarative-machine-config")
+    check_dmc_init(dmc_init)
     eso_store = children(apps, "external-secrets-store")
     ts_platform = children(apps, "tailscale-operator")
     rendered = render_charts(apps)
@@ -417,6 +449,7 @@ def check_recovery_test(releases, outputs):
     app_names = {a["metadata"]["name"] for a in apps if a["kind"] == "Application"}
     require("external-dns-melanie" not in app_names, "recovery-test must omit external-dns-melanie")
     require("showcase-portfolio" not in app_names, "recovery-test must omit showcase-portfolio")
+    require("declarative-machine-config" not in app_names, "recovery-test must omit declarative-machine-config")
     require(not any(a["kind"] == "AppProject" and a["metadata"]["name"] == "showcase" for a in apps),
             "recovery-test must omit showcase AppProject")
     require("rehearsal-probe" in app_names, "recovery-test must include rehearsal-probe")
@@ -492,6 +525,8 @@ def check_recovery_test(releases, outputs):
         "tag:kurza-argocd",
         "kurza-k8s-operator",
         "showcase-portfolio",
+        "declarative-machine-config",
+        "init.kurza.nl",
         "external-dns-melanie",
     ):
         # Allow mail@kurza.nl notification email only (not routed DNS domains).
@@ -537,6 +572,8 @@ def main():
     require(env.get("ALLOW_USER_SIGNUPS") == "disabled", "Pocket ID must enforce invitation-only signups")
     require(route["hostnames"] == [host] and url == f"https://{host}" == outputs["pocket_id"]["value"]["url"],
             "Route, WAF, identity and APP_URL must agree")
+    dmc_init = children(apps, "declarative-machine-config")
+    check_dmc_init(dmc_init)
     ingress = children(apps, "public-ingress")
     check_ingress(ingress)
     for listener in one(ingress, "Gateway", "public")["spec"]["listeners"]:

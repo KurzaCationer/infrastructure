@@ -64,7 +64,8 @@
     }
   },
   "includeApps": [
-    "showcase-portfolio"
+    "showcase-portfolio",
+    "declarative-machine-config"
   ],
   "tailscale": {
     "operatorHostname": "kurza-k8s-operator",

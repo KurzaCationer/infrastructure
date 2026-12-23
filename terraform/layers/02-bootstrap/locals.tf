@@ -18,6 +18,7 @@ locals {
 
   has_melanie_account = contains(keys(local.profile_data.accounts), "external-dns-melanie")
   include_showcase    = contains(local.profile_data.includeApps, "showcase-portfolio")
+  include_dmc         = contains(local.profile_data.includeApps, "declarative-machine-config")
   probe_host          = try(local.profile_data.probeHost, null)
 
   platform_namespaces = merge(
@@ -30,6 +31,9 @@ locals {
     } : {},
     local.include_showcase ? {
       showcase-portfolio = { (local.profile_data.accounts["external-dns-melanie"].namespaceLabel) = "true" }
+    } : {},
+    local.include_dmc ? {
+      declarative-machine-config = { (local.primary_namespace_label) = "true" }
     } : {},
     local.probe_host != null ? {
       rehearsal-probe = { (local.primary_namespace_label) = "true" }

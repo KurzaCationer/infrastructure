@@ -49,7 +49,7 @@ Cloudflare proxies web requests to the node. The [firewall](../terraform/layers/
 
 | DNS account | Domains | Approved application namespace | DNS record owner |
 | --- | --- | --- | --- |
-| [external-dns](../argocd/values/external-dns.yaml) | `kurza.nl`, `dylannas.nl` | `pocket-id` | `kurza-infrastructure` |
+| [external-dns](../argocd/values/external-dns.yaml) | `kurza.nl`, `dylannas.nl` | `pocket-id`, `declarative-machine-config` | `kurza-infrastructure` |
 | [external-dns-melanie](../argocd/values/external-dns-melanie.yaml) | `melanievandegraaf.nl` | `showcase-portfolio` | `tenchi-infrastructure` |
 
 Two labels serve different purposes. A namespace’s `public-ingress` label lets its routes attach to matching listeners across the account. The route’s `public-dns` label selects the DNS controller. Each account has its own token and [issuer](../argocd/charts/public-ingress/templates/issuers.yaml). Both share the same Gateway and node. Check both accounts after changes.

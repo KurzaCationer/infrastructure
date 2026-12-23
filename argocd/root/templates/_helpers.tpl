@@ -65,3 +65,7 @@ overwritten or deep-merged.
 {{- define "root.includeShowcase" -}}
 {{- if hasKey .Values "includeApps" }}{{ has "showcase-portfolio" (.Values.includeApps | default list) }}{{- else }}true{{- end -}}
 {{- end -}}
+
+{{- define "root.includeDmc" -}}
+{{- if hasKey .Values "includeApps" }}{{ has "declarative-machine-config" (.Values.includeApps | default list) }}{{- else }}true{{- end -}}
+{{- end -}}

@@ -1,0 +1,36 @@
+{{- if eq (include "root.includeDmc" .) "true" }}
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: declarative-machine-config
+  namespace: argocd
+  finalizers:
+  - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: declarative-machine-config
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 10
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 3m
+    syncOptions:
+    - ServerSideApply=true
+    - SkipDryRunOnMissingResource=true
+  source:
+    repoURL: {{ include "root.repoUrl" . | quote }}
+    targetRevision: {{ include "root.targetRevision" . | quote }}
+    path: argocd/charts/declarative-machine-config
+    helm:
+      valuesObject:
+        host: init.kurza.nl
+        sectionName: {{ include "root.pocketSectionName" . | quote }}
+        dnsLabel: {{ include "root.pocketDnsLabel" . | quote }}
+{{- end }}

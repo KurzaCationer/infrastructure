@@ -55,6 +55,8 @@ run "fresh_credentials" {
       output.pocket_id.api_key_parameter_name == "/kurza-infrastructure/identity/pocket-id-provisioning-api-key" &&
       output.pocket_id.encryption_key_parameter_name == "/kurza-infrastructure/identity/pocket-id-encryption-key" &&
       helm_release.argocd.namespace == "argocd" &&
+      contains(keys(kubernetes_namespace_v1.platform), "declarative-machine-config") &&
+      kubernetes_namespace_v1.platform["declarative-machine-config"].metadata[0].labels["infrastructure.kurza.nl/public-ingress"] == "true" &&
       strcontains(helm_release.argocd.values[0], "g, argocd-admins, role:admin") &&
       yamldecode(helm_release.argocd.values[1]).configs.cm.url == "https://argocd.test.ts.net"
     )
@@ -180,6 +182,7 @@ run "recovery_test_profile" {
       output.pocket_id.encryption_key_parameter_name == "/kurza-recovery-test/identity/pocket-id-encryption-key" &&
       !contains(keys(kubernetes_namespace_v1.platform), "external-dns-melanie") &&
       !contains(keys(kubernetes_namespace_v1.platform), "showcase-portfolio") &&
+      !contains(keys(kubernetes_namespace_v1.platform), "declarative-machine-config") &&
       contains(keys(kubernetes_namespace_v1.platform), "rehearsal-probe") &&
       kubernetes_namespace_v1.pocket_id.metadata[0].labels["infrastructure.kurza.click/public-ingress"] == "true" &&
       yamldecode(helm_release.argocd_root.values[0]).applications.infrastructure.source.targetRevision == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" &&

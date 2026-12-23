@@ -179,7 +179,7 @@ class EncryptionKeyTests(PocketTestCase):
             )
             self.assertEqual(
                 restore_mod.gh_variable_get("owner/repo", "TS_MAGICDNS_DOMAIN", profile="recovery-test"),
-                "tail293fbc.ts.net",
+                "corvus-forel.ts.net",
             )
         with (
             patch.dict(os.environ, {}, clear=True),

@@ -1,0 +1,5 @@
+apiVersion: v2
+name: declarative-machine-config
+description: Static bootstrap script hosting and landing page for Declarative Machine Config
+type: application
+version: 0.1.0
