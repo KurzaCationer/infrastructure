@@ -90,8 +90,21 @@ def dispatch(repo: str, workflow: str, *, ref: str = "main", **inputs: str) -> s
     if result.returncode or not run_id.isdecimal():
         raise MaintenanceError(f"Cannot confirm {workflow} dispatch. Inspect Actions in {repo} before retrying.")
     print(f"Watching {workflow} run {run_id} in {repo}", flush=True)
-    watch = subprocess.run(["gh", "run", "watch", run_id, "--repo", repo, "--exit-status"])
-    if watch.returncode:
+    watch_cmd = ["gh", "run", "watch", run_id, "--repo", repo, "--exit-status"]
+    for attempt in range(5):
+        watch = subprocess.run(watch_cmd, stderr=subprocess.PIPE, text=True)
+        if watch.returncode == 0:
+            return run_id
+        stderr = (watch.stderr or "").strip()
+        # GitHub occasionally returns HTTP 404 right after workflow_dispatch before
+        # the run is indexed. Retry watching the same confirmed run_id without
+        # re-dispatching.
+        if attempt < 4 and ("404" in stderr or "not found" in stderr.lower()):
+            print(f"Workflow run {run_id} not visible yet; retrying watch...", flush=True)
+            time.sleep(3)
+            continue
+        if stderr:
+            print(stderr, file=sys.stderr, flush=True)
         raise MaintenanceError(f"Check {workflow} run {run_id} in {repo}. Completion was not confirmed.")
     return run_id
 

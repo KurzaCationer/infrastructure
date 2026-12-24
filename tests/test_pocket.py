@@ -44,8 +44,8 @@ def quiesce_kubectl():
     })
 
 
-def gh(returncode=0, stdout=""):
-    return subprocess.CompletedProcess(["gh"], returncode, stdout=stdout)
+def gh(returncode=0, stdout="", stderr=""):
+    return subprocess.CompletedProcess(["gh"], returncode, stdout=stdout, stderr=stderr)
 
 
 class VolumeTests(PocketTestCase):
@@ -114,6 +114,23 @@ class MaintenanceTests(PocketTestCase):
             with self.assertRaises(KeyboardInterrupt), pocket.maintenance("repo", "one"):
                 raise KeyboardInterrupt
             self.assertEqual(dispatch.call_count, 1)
+
+    def test_dispatch_retries_transient_404_on_watch_without_redispatching(self):
+        responses = [
+            gh(stdout="101\n"),
+            gh(1, stderr="HTTP 404: Not Found (https://api.github.com/repos/owner/repo/actions/runs/101)"),
+            gh(0),
+        ]
+        with (
+            patch.object(pocket.subprocess, "run", side_effect=responses) as run,
+            patch.object(pocket.time, "sleep") as sleep,
+        ):
+            run_id = pocket.dispatch("owner/repo", "recovery-test.yml", ref="main", action="backup")
+        self.assertEqual(run_id, "101")
+        self.assertEqual(run.call_count, 3)
+        self.assertEqual(run.call_args_list[1].args[0], ["gh", "run", "watch", "101", "--repo", "owner/repo", "--exit-status"])
+        self.assertEqual(run.call_args_list[2].args[0], ["gh", "run", "watch", "101", "--repo", "owner/repo", "--exit-status"])
+        sleep.assert_called_once_with(3)
 
     def test_unconfirmed_pause_never_starts_backup(self):
         cases = (("missing run id", [gh(stdout="null")]), ("watch failed", [gh(stdout="101\n"), gh(1)]))
