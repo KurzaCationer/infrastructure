@@ -1,8 +1,7 @@
 # Reusable Stack-Aware CI Gate for GitHub Native Stacked PRs (`gh stack`)
 #
 # Purpose:
-#   Replaces Graphite's paid CI Optimizations ($40/seat Team plan) for $0 on
-#   private organization repos at any team size. Runs CI on the bottom N PRs
+#   Runs CI on the bottom N PRs
 #   and (optionally) top PR of each native GitHub stack, skipping middle PRs.
 #
 # Key Properties:

@@ -19,12 +19,20 @@ This repository uses `.github/workflows/_stack-ci-gate.yml` to skip redundant va
 6. **NEVER add `actions/checkout` to `_stack-ci-gate.yml`**, and keep non-`gh-stack` PRs fail-safe (`should-run = 'true'`) and draft PRs treated the same as ready PRs.
 7. **Keep `validate.yml` environment-free (no cloud credentials / `id-token`)**: `stack-gate` may only request `contents: read` and `pull-requests: read`.
 
-## Stacked PR Commands for Agents (`gh stack`)
+## Using gh stack with the CI gate
 
-- Inspect stack state non-interactively: `gh stack view --json`
-- Create and grow a stack: `gh stack init`, then `gh stack add` per layer
-- Submit non-interactively: `gh stack submit --auto`
-- Sync after a bottom PR squash-merges into `main`: `gh stack sync`
-- Restack after editing a lower layer: `gh stack rebase --upstack`
-- Force CI on a skipped mid-stack PR: `gh pr edit <number> --add-label run-ci` (and `gh run rerun <run-id>` if `STACK_CI_RERUN_TOKEN` is not configured)
-- Avoid `gh stack modify` in non-interactive shells (opens a TUI).
+Use `gh stack` for dependent PRs. The gate reads GitHub's native `pr.stack`
+metadata. Chaining PR base branches alone does not establish stack membership.
+By default, CI runs on the bottom and top PRs and skips middle PRs. Drafts
+follow the same rule. Missing stack metadata or API errors leave CI enabled.
+
+- Inspect the stack with `gh stack view --json`.
+- Start with `gh stack init`, commit the first layer, then run `gh stack add`
+  before committing each additional layer. Submit with `gh stack submit --auto`.
+- After changing a lower layer, run `gh stack rebase --upstack` and resubmit.
+  Avoid interactive `gh stack modify` in automation.
+- After the bottom PR squash-merges, run `gh stack sync` so the remaining
+  layers rebase and CI can run on the new bottom PR.
+- To test a skipped middle PR, run `gh pr edit <number> --add-label run-ci`.
+  Without the retrigger workflow and its token, also rerun the skipped CI
+  workflow with `gh run rerun <run-id>`.

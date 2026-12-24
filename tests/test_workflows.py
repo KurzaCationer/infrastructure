@@ -27,7 +27,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("schedule", check_backup["on"])
         self.assertEqual(check_backup["jobs"]["check"]["environment"], "production")
 
-    def test_validate_accepts_stacked_prs_and_graphite_queue_without_cloud_identity(self):
+    def test_validate_accepts_stacked_prs_on_all_bases_without_cloud_identity(self):
         validate = workflow("validate")
         self.assertEqual(validate["permissions"], {"contents": "read"})
         for name, job in validate["jobs"].items():
@@ -39,10 +39,9 @@ class WorkflowTests(unittest.TestCase):
             else:
                 self.assertNotIn("permissions", job)
         self.assertEqual(set(validate["on"]), {"pull_request", "push", "workflow_dispatch"})
-        self.assertEqual(validate["on"]["push"]["branches"], ["main", "gtmq_*"])
+        self.assertEqual(validate["on"]["push"]["branches"], ["main"])
         self.assertEqual(validate["on"]["pull_request"], {
             "types": ["opened", "reopened", "synchronize"],
-            "branches-ignore": ["graphite-base/**", "**/graphite-base/**"],
         })
         self.assertIn("github.ref || github.run_id", validate["concurrency"]["group"])
         self.assertEqual(validate["concurrency"]["cancel-in-progress"], "${{ github.event_name == 'pull_request' }}")

@@ -21,9 +21,9 @@ PowerShell users can run the Python suite with `$env:PYTHONPATH = '.github/scrip
 
 The full [Validate](../.github/workflows/validate.yml) suite checks four Terraform roots and the manifests. The image check verifies the module’s bundle against an independent digest without running Packer. Passing checks do not prove live access, upgrades or [disaster recovery](platform.md#how-to-measure-recovery).
 
-## Validation on a stacked PR (`gh stack` / Graphite migration)
+## Validation on a stacked PR (`gh stack`)
 
-Each PR, including a draft, runs on open, reopen and head updates. A restack can update several PRs. A newer run cancels only the older run for that PR. Changing a title or marking a draft ready doesn't trigger another run directly in [Validate](../.github/workflows/validate.yml) (to prevent skipped runs on metadata edits from overwriting failing required checks). Legacy [Graphite temporary base branches](https://graphite.com/docs/setup-recommended-ci-settings) remain excluded during migration.
+Each PR, including a draft, runs on open, reopen and head updates. A restack can update several PRs. A newer run cancels only the older run for that PR. Changing a title or marking a draft ready doesn't trigger another run directly in [Validate](../.github/workflows/validate.yml) (to prevent skipped runs on metadata edits from overwriting failing required checks).
 
 The reusable [Stack CI Gate](../.github/workflows/_stack-ci-gate.yml) skips redundant validation on mid-stack `gh stack` PRs while running validation on the bottom PR (`position == 1`), top PR (`position == size`), and all standalone or non-`gh-stack` PRs (fail-safe). To force validation on a skipped mid-stack PR, add the `run-ci` label (re-triggered automatically when `STACK_CI_RERUN_TOKEN` is configured for [Stack CI Retrigger](../.github/workflows/stack-ci-retrigger.yml), or via **Re-run all jobs**).
 
@@ -38,13 +38,13 @@ On PRs that pass the stack gate, the [change selector](../.github/scripts/valida
 | Scripts, workflows or tests | Python tests in `manifests`. Changes to rendering inputs also run Terraform and Helm. |
 | Shared validation logic (`validate.yml`, `_stack-ci-gate.yml`, `validation_changes.py`), unknown paths or an uncertain comparison | Full suite |
 
-Keep the selector and its tests up to date when adding cross-directory dependencies. Manual Validate runs, pushes to `main`, and legacy Graphite queue pushes to `gtmq_*` run the full suite. Deleting a queue branch starts no jobs.
+Keep the selector and its tests up to date when adding cross-directory dependencies. Manual Validate runs and pushes to `main` run the full suite. Require only `CI Required` from GitHub Actions in the `main` ruleset.
 
 ## After a stack merge
 
 Each eligible push to `main` gets its own [production deployment](../.github/workflows/deploy.yml). Check the deployment for each change, even when several PRs land together.
 
-Enable **Automatically delete head branches** in the GitHub repository settings for merged PRs. [Graphite's temporary bases](https://graphite.com/docs/merge-pull-requests#automatic-rebasing) serve a different purpose. A PR can still target one while Graphite moves the stack. Before removing a leftover remote branch, verify the stack has finished, no open PR uses the branch as a head or base, and its tip's file tree is already in `main`'s history. Stop if the tip changes.
+After a bottom PR squash-merges, run `gh stack sync` to rebase the remaining layers and trigger validation on the new bottom PR. GitHub automatically deletes merged head branches.
 
 ## Dependency updates
 

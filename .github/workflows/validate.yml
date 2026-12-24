@@ -11,13 +11,9 @@ name: Validate
 on:
   pull_request:
     types: [opened, reopened, synchronize]
-    branches-ignore:
-      - 'graphite-base/**'
-      - '**/graphite-base/**'
   push:
     branches:
       - 'main'
-      - 'gtmq_*'
   workflow_dispatch:
 
 permissions:
