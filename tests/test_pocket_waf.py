@@ -36,6 +36,10 @@ class EnrollmentWorkflow(unittest.TestCase):
             self.claim["status"]["phase"] = "Bound"
             self.assertFalse(waf.verify())
             self.assertEqual(probe.call_count, 2)
+            self.assertEqual(
+                [call.args for call in probe.call_args_list],
+                [("signup/setup", "403"), (".well-known/openid-configuration", "403")],
+            )
             calls = [call.args[0] for call in waf.subprocess.run.call_args_list]
             self.assertTrue(any("healthcheck" in cmd for cmd in calls))
             self.assertTrue(any("rollout" in cmd for cmd in calls))
@@ -49,6 +53,10 @@ class EnrollmentWorkflow(unittest.TestCase):
         with patch.dict(os.environ, MODE="restrict"), patch.object(waf, "probe") as probe:
             self.assertFalse(waf.verify())
             self.assertEqual(probe.call_count, 2)
+            self.assertEqual(
+                [call.args for call in probe.call_args_list],
+                [("signup/setup", "403"), (".well-known/openid-configuration", "403")],
+            )
             self.assertFalse(any("healthcheck" in c.args[0] for c in waf.subprocess.run.call_args_list))
 
     def test_new_zone(self):
@@ -174,16 +182,49 @@ class EnrollmentWorkflow(unittest.TestCase):
         self.assertEqual(waf.rule(f"{self.ip}\n{self.ip}\n", True)["expression"],
                          self.rule["expression"])
 
+    def test_ipv6_slash_64_cidr_operator(self):
+        # Host bits are normalized to the /64 network address and deduplicated.
+        addresses = (
+            "1.1.1.1\n"
+            "2606:4700:4700:0:ec83:4fe5:e189:bd19/64\n"
+            "2606:4700:4700::/64\n"
+        )
+        expected = self.rule["expression"][:-1] + " and not ip.src in {2606:4700:4700::/64})"
+        self.assertEqual(waf.rule(addresses, True)["expression"], expected)
+
+        cidr_only = "2606:4700:4700::/64\n2606:4700:4701::1/64"
+        self.assertEqual(
+            waf.rule(cidr_only, True)["expression"],
+            '(lower(http.host) in {"auth.kurza.nl" "auth.kurza.nl."} '
+            "and not ip.src in {2606:4700:4700::/64 2606:4700:4701::/64})",
+        )
+
     def test_invalid_line_prevents_update(self):
         for addresses in (" \r\n", "1.1.1.1\n10.0.0.1", "1.1.1.1\ninvalid",
-                          "1.1.1.1\n2606:4700:4700::1111%eth0"):
+                          "1.1.1.1\n2606:4700:4700::1111%eth0",
+                          "1.1.1.1\n2606:4700:4700::/56",
+                          "1.1.1.1\nfe80::/64"):
             with patch.dict(os.environ, POCKET_OPERATOR_IP=addresses), self.assertRaises(ValueError):
                 waf.configure(self.rules, True)
         self.api.assert_not_called()
 
     def test_invalid_operator(self):
-        for address in ("", "10.0.0.1", "1.1.1.1/24", "1.1.1.1 or true"):
-            with self.assertRaises(ValueError):
+        for address in (
+            "",
+            "10.0.0.1",
+            "1.1.1.1/24",
+            "1.1.1.1/32",
+            "1.1.1.1 or true",
+            "2606:4700::/48",
+            "2606:4700:4700::/56",
+            "2606:4700:4700::1/128",
+            "fe80::/64",
+            "fd00::/64",
+            "ff02::/64",
+            "2001:db8::/64",
+            "2606:4700:4700::%eth0/64",
+        ):
+            with self.subTest(address=address), self.assertRaises(ValueError):
                 waf.rule(address, True)
 
     def test_env_overrides_apply_to_managed_record_and_verify(self):
