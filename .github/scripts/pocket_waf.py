@@ -51,22 +51,39 @@ def approval_annotation():
 
 def rule(addresses, enabled):
     ips = set()
+    cidrs = set()
     for line in addresses.lstrip("\ufeff").splitlines():
         address = line.strip()
         if not address:
+            continue
+        if "%" in address:
+            raise ValueError("Expected one public operator IP or IPv6 /64 CIDR per line.")
+        if "/" in address:
+            try:
+                net = ipaddress.ip_network(address, strict=False)
+            except ValueError:
+                # Never include individual lines of a multiline secret in CI logs.
+                raise ValueError("Expected one public operator IP or IPv6 /64 CIDR per line.") from None
+            if net.version != 6 or net.prefixlen != 64 or not net.is_global or net.is_multicast:
+                raise ValueError("Expected one public operator IP or IPv6 /64 CIDR per line.")
+            cidrs.add(str(net))
             continue
         try:
             ip = ipaddress.ip_address(address)
         except ValueError:
             # Never include individual lines of a multiline secret in CI logs.
-            raise ValueError("Expected one public operator IP per line.") from None
-        if not ip.is_global or ip.is_multicast or "%" in address:
-            raise ValueError("Expected one public operator IP per line.")
+            raise ValueError("Expected one public operator IP or IPv6 /64 CIDR per line.") from None
+        if not ip.is_global or ip.is_multicast:
+            raise ValueError("Expected one public operator IP or IPv6 /64 CIDR per line.")
         ips.add(str(ip))
-    if not ips:
-        raise ValueError("Provide at least one public operator IP.")
-    # Keep the single-IP expression compatible with existing enrollment rules.
-    exclusions = " and ".join(f"ip.src ne {ip}" for ip in sorted(ips))
+    if not ips and not cidrs:
+        raise ValueError("Provide at least one public operator IP or IPv6 /64 CIDR.")
+    # Keep single-IP expressions compatible with existing enrollment rules, and use
+    # Cloudflare's `not ip.src in {...}` syntax for IPv6 /64 CIDRs.
+    clauses = [f"ip.src ne {ip}" for ip in sorted(ips)]
+    if cidrs:
+        clauses.append(f"not ip.src in {{{' '.join(sorted(cidrs))}}}")
+    exclusions = " and ".join(clauses)
     host = hostname()
     return {
         "ref": rule_ref(),
@@ -261,7 +278,7 @@ def verify():
             sys.exit("Pocket ID approval was lost. Restrict access and inspect the claim.")
         if mode == "restrict" and (claim["metadata"].get("annotations") or {}).get(annotation):
             sys.exit("Unexpected approval after restriction")
-        probe("setup", "403")
+        probe("signup/setup", "403")
         probe(".well-known/openid-configuration", "403")
         print("Public access blocked. Complete administrator enrollment to provision SSO.")
         result = False
