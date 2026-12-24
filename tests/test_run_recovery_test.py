@@ -288,6 +288,257 @@ class RunRecoveryTestHelpers(unittest.TestCase):
         self.assertEqual(audit["cloudflare"], {"dns_records": ["TXT a-auth.kurza.click"], "waf_rule_present": True})
         self.assertEqual(audit["tailscale"], {"checked": "manual", "confirmed_clean": True})
 
+    def test_verify_leap_micro_snapshot_passes_and_fails_with_hint(self):
+        profile = {
+            "awsRegion": "eu-central-1",
+            "parameterPrefix": "/kurza-recovery-test",
+            "serverType": "cax21",
+        }
+        good_payload = {
+            "images": [
+                {
+                    "id": 100,
+                    "status": "available",
+                    "architecture": "x86",
+                    "description": "OpenSUSE Leap Micro x86",
+                    "labels": {"leapmicro-snapshot": "yes", "kube-hetzner/os": "leapmicro", "kube-hetzner/arch": "x86"},
+                },
+                {
+                    "id": 473146785,
+                    "status": "available",
+                    "architecture": "arm",
+                    "description": "OpenSUSE Leap Micro ARM K3S by Kube-Hetzner",
+                    "created": "2026-12-23T00:00:00Z",
+                    "labels": {"leapmicro-snapshot": "yes", "kube-hetzner/os": "leapmicro", "kube-hetzner/arch": "arm"},
+                },
+            ]
+        }
+        with (
+            patch.object(MOD, "read_ssm_rehearsal_secret", return_value="hc-tok"),
+            patch.object(MOD, "http_json", return_value=(200, good_payload)) as http_mock,
+        ):
+            found = MOD.verify_leap_micro_snapshot(profile)
+        self.assertEqual(found["id"], 473146785)
+        self.assertEqual(found["architecture"], "arm")
+        self.assertIn("/images?type=snapshot", http_mock.call_args.args[1])
+
+        bad_payloads = (
+            {"images": []},
+            {"images": [{"id": 100, "status": "available", "architecture": "x86", "labels": {"leapmicro-snapshot": "yes"}}]},
+            {"images": [{"id": 101, "status": "creating", "architecture": "arm", "labels": {"leapmicro-snapshot": "yes"}}]},
+        )
+        for payload in bad_payloads:
+            with (
+                patch.object(MOD, "read_ssm_rehearsal_secret", return_value="hc-tok"),
+                patch.object(MOD, "http_json", return_value=(200, payload)),
+                self.assertRaisesRegex(MOD.RehearsalError, "images/build.sh arm"),
+            ):
+                MOD.verify_leap_micro_snapshot(profile)
+
+    def test_pause_exit_saves_checkpoint_exits_42_and_resumes_idempotently(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_dir = Path(tmp) / "runs"
+            backups_dir = Path(tmp) / "backups"
+            age_key = Path(tmp) / "recovery-test.agekey"
+            age_key.write_text("AGE-SECRET-KEY-TEST", encoding="utf-8")
+
+            args = MOD.parse_args([
+                "--runs-dir", str(runs_dir),
+                "--backups-dir", str(backups_dir),
+                "--age-key", str(age_key),
+                "--yes",
+                "--pause-exit",
+            ])
+            runner = MOD.RehearsalRunner(args, prompt_fn=lambda _: self.fail("unexpected input() in --pause-exit mode"))
+            runner._init_or_load_state()
+            assert runner.paths is not None
+            runner.state["ref"] = "main"
+            runner.state["head_sha"] = "a" * 40
+            runner.state["completed_phases"] = ["preflight", "prod_baseline", "initial_deploy"]
+            runner._save()
+            run_id = runner.state["run_id"]
+
+            # Stop 1: initial_enrollment Pause 1 exits 42 without invoking release-only.
+            resume_args = MOD.parse_args([
+                "--runs-dir", str(runs_dir),
+                "--backups-dir", str(backups_dir),
+                "--resume", run_id,
+                "--pause-exit",
+            ])
+            r1 = MOD.RehearsalRunner(resume_args, prompt_fn=lambda _: self.fail("unexpected input()"))
+            with patch.object(MOD, "run_cmd", side_effect=AssertionError("release must wait until after pause 1")):
+                rc1 = r1.run()
+            self.assertEqual(rc1, 42)
+            state1 = json.loads(runner.paths.state_file.read_text(encoding="utf-8"))
+            self.assertEqual(state1["pending_pause"]["id"], "initial_enrollment:setup")
+            self.assertNotIn("last_error", state1)
+            self.assertNotIn("initial_enrollment", state1["completed_phases"])
+
+            # Stop 2: resuming runs release-only once, then pauses at Pause 2 with exit 42.
+            r2 = MOD.RehearsalRunner(resume_args, prompt_fn=lambda _: self.fail("unexpected input()"))
+            with patch.object(MOD, "run_cmd") as release_cmd:
+                rc2 = r2.run()
+            self.assertEqual(rc2, 42)
+            release_cmd.assert_called_once()
+            self.assertIn("--release-only", release_cmd.call_args.args[0])
+            state2 = json.loads(runner.paths.state_file.read_text(encoding="utf-8"))
+            self.assertEqual(state2["pending_pause"]["id"], "initial_enrollment:verify_sso")
+            self.assertIn("initial_enrollment:release", state2["completed_substeps"])
+
+            # Stop 3: resuming after Pause 2 finishes initial_enrollment without re-running release-only.
+            r3 = MOD.RehearsalRunner(resume_args, prompt_fn=lambda _: self.fail("unexpected input()"))
+            with (
+                patch.object(MOD, "run_cmd", side_effect=AssertionError("must not re-run release-only")),
+                patch.object(r3, "_capture_and_verify_backup", side_effect=MOD.RehearsalError("stop at next phase")),
+            ):
+                rc3 = r3.run()
+            self.assertEqual(rc3, 1)
+            state3 = json.loads(runner.paths.state_file.read_text(encoding="utf-8"))
+            self.assertIn("initial_enrollment", state3["completed_phases"])
+            self.assertIsNone(state3["pending_pause"])
+
+    def test_cleanup_leftovers_guard_rejects_non_rehearsal_identifiers(self):
+        base = {
+            "profile": "recovery-test",
+            "awsRegion": "eu-central-1",
+            "parameterPrefix": "/kurza-recovery-test",
+            "pocketHost": "auth.kurza.click",
+            "probeHost": "test.kurza.click",
+            "wafRuleRef": "kurza_test_pocket_id_enrollment",
+            "accounts": {"external-dns": {"txtOwnerId": "kurza-recovery-test", "zones": [{"name": "kurza.click"}]}},
+            "tailscale": {
+                "nodeTag": "tag:kurza-test-cluster",
+                "operatorTag": "tag:kurza-test-k8s-operator",
+                "proxyTag": "tag:kurza-test-k8s-proxy",
+                "ingressTag": "tag:kurza-test-argocd",
+                "serviceName": "svc:argocd-rebuild",
+            },
+        }
+        MOD.verify_rehearsal_cleanup_scope(base)
+
+        mutations = (
+            ("prefix", {"parameterPrefix": "/kurza-infrastructure"}),
+            ("zone", {"accounts": {"external-dns": {"txtOwnerId": "x", "zones": [{"name": "kurza.nl"}]}}}),
+            ("tag", {"tailscale": {**base["tailscale"], "nodeTag": "tag:kurza-cluster"}}),
+            ("service", {"tailscale": {**base["tailscale"], "serviceName": "svc:argocd"}}),
+        )
+        for label, override in mutations:
+            bad = {**base, **override}
+            with (
+                self.subTest(case=label),
+                patch.object(MOD, "http_json", side_effect=AssertionError("must fail closed before any API call")),
+                self.assertRaises(MOD.RehearsalError),
+            ):
+                MOD.cleanup_leftovers(bad)
+
+    def test_cleanup_leftovers_deletes_only_rehearsal_resources_and_reaudits(self):
+        profile = {
+            "profile": "recovery-test",
+            "awsRegion": "eu-central-1",
+            "parameterPrefix": "/kurza-recovery-test",
+            "clusterName": "kurza-recovery-test",
+            "pocketHost": "auth.kurza.click",
+            "probeHost": "test.kurza.click",
+            "wafRuleRef": "kurza_test_pocket_id_enrollment",
+            "accounts": {"external-dns": {"txtOwnerId": "kurza-recovery-test", "zones": [{"name": "kurza.click"}]}},
+            "tailscale": {
+                "nodeTag": "tag:kurza-test-cluster",
+                "operatorTag": "tag:kurza-test-k8s-operator",
+                "proxyTag": "tag:kurza-test-k8s-proxy",
+                "ingressTag": "tag:kurza-test-argocd",
+                "serviceName": "svc:argocd-rebuild",
+            },
+        }
+        deletes: list[str] = []
+
+        def fake_http(method, url, **kwargs):
+            if method == "DELETE":
+                deletes.append(url)
+                return (200, {})
+            if "/zones?name=kurza.click" in url:
+                return (200, {"result": [{"id": "z1", "name": "kurza.click"}]})
+            if "/dns_records" in url:
+                return (200, {"result": [
+                    {"id": "r1", "type": "A", "name": "auth.kurza.click", "content": "1.2.3.4"},
+                    {"id": "r2", "type": "TXT", "name": "a-auth.kurza.click", "content": "heritage=external-dns,external-dns/owner=kurza-recovery-test"},
+                    {"id": "r3", "type": "A", "name": "unrelated.kurza.click", "content": "5.6.7.8"},
+                ]})
+            if "http_request_firewall_custom" in url:
+                return (200, {"result": {"id": "rs1", "rules": [
+                    {"id": "rule-disabled", "ref": "kurza_test_pocket_id_enrollment", "enabled": False},
+                    {"id": "rule-other", "ref": "unrelated_rule", "enabled": False},
+                ]}})
+            if url.endswith("/oauth/token"):
+                return (200, {"access_token": "ts-tok"})
+            if "/tailnet/-/devices" in url:
+                return (200, {"devices": [
+                    {"id": "dev-offline", "hostname": "kurza-recovery-test", "tags": ["tag:kurza-test-cluster"], "connectedToControl": False},
+                    {"id": "dev-online", "hostname": "kurza-recovery-test-live", "tags": ["tag:kurza-test-cluster"], "connectedToControl": True},
+                    {"id": "dev-prod", "hostname": "kurza-prod", "tags": ["tag:kurza-cluster"], "connectedToControl": False},
+                ]})
+            if url.endswith("/tailnet/-/services"):
+                return (200, {"vipServices": [
+                    {"name": "svc:argocd-rebuild"},
+                    {"name": "svc:argocd"},
+                ]})
+            raise AssertionError(f"Unexpected call: {method} {url}")
+
+        clean_audit = {
+            "hetzner": {"servers": [], "volumes": []},
+            "cloudflare": {"dns_records": [], "waf_rule_present": False},
+            "tailscale": {"checked": "auto", "devices": [], "services": []},
+        }
+        with (
+            patch.object(MOD, "read_ssm_rehearsal_secret", return_value="secret"),
+            patch.object(MOD, "http_json", side_effect=fake_http),
+            patch.object(MOD, "audit_leftovers", return_value=clean_audit) as reaudit,
+        ):
+            outcome = MOD.cleanup_leftovers(profile, non_interactive=True)
+
+        reaudit.assert_called_once()
+        self.assertEqual(outcome["audit"], clean_audit)
+        self.assertEqual(outcome["deleted"]["dns_records"], ["A auth.kurza.click", "TXT a-auth.kurza.click"])
+        self.assertTrue(outcome["deleted"]["waf_rule_deleted"])
+        self.assertEqual(outcome["deleted"]["tailscale_devices"], ["kurza-recovery-test"])
+        self.assertEqual(outcome["deleted"]["skipped_online_devices"], ["kurza-recovery-test-live"])
+        self.assertEqual(outcome["deleted"]["tailscale_services"], ["svc:argocd-rebuild"])
+        self.assertIn("https://api.cloudflare.com/client/v4/zones/z1/dns_records/r1", deletes)
+        self.assertIn("https://api.cloudflare.com/client/v4/zones/z1/dns_records/r2", deletes)
+        self.assertNotIn("https://api.cloudflare.com/client/v4/zones/z1/dns_records/r3", deletes)
+        self.assertIn("https://api.cloudflare.com/client/v4/zones/z1/rulesets/rs1/rules/rule-disabled", deletes)
+        self.assertIn("https://api.tailscale.com/api/v2/device/dev-offline", deletes)
+        self.assertNotIn("https://api.tailscale.com/api/v2/device/dev-online", deletes)
+        self.assertNotIn("https://api.tailscale.com/api/v2/device/dev-prod", deletes)
+        self.assertIn("https://api.tailscale.com/api/v2/tailnet/-/services/svc:argocd-rebuild", deletes)
+
+    def test_destroy_and_audit_does_not_auto_cleanup_unless_opted_in(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = MOD.parse_args(["--runs-dir", str(Path(tmp) / "runs"), "--backups-dir", str(Path(tmp) / "b")])
+            runner = MOD.RehearsalRunner(args)
+            runner._init_or_load_state()
+            with (
+                patch.object(runner, "_dispatch_rehearsal", return_value="999"),
+                patch.object(MOD, "audit_leftovers", return_value={"ok": True}),
+                patch.object(MOD, "cleanup_leftovers", side_effect=AssertionError("must not auto-run")),
+            ):
+                runner._run_phase("destroy_and_audit")
+
+            opt_args = MOD.parse_args([
+                "--runs-dir", str(Path(tmp) / "runs"),
+                "--backups-dir", str(Path(tmp) / "b"),
+                "--cleanup-leftovers",
+            ])
+            opt_runner = MOD.RehearsalRunner(opt_args)
+            opt_runner._init_or_load_state()
+            with (
+                patch.object(opt_runner, "_dispatch_rehearsal", return_value="999"),
+                patch.object(MOD, "audit_leftovers", return_value={"before": True}),
+                patch.object(MOD, "cleanup_leftovers", return_value={"deleted": {"waf_rule_deleted": True}, "audit": {"after": True}}) as cleanup,
+            ):
+                opt_runner._run_phase("destroy_and_audit")
+            cleanup.assert_called_once()
+            self.assertEqual(opt_runner.state["leftover_audit"], {"after": True})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -77,6 +77,79 @@ class MaintenanceError(RuntimeError):
     """Raised when a backup step fails safely."""
 
 
+POLL_INTERVAL_SECONDS = 15
+NOT_FOUND_RETRY_LIMIT = 5
+NOT_FOUND_RETRY_DELAY_SECONDS = 3
+
+
+def _is_not_found_error(stderr: str) -> bool:
+    return "404" in stderr or "not found" in stderr.lower()
+
+
+def _watch_run_tty(repo: str, workflow: str, run_id: str) -> str:
+    watch_cmd = [
+        "gh", "run", "watch", run_id, "--repo", repo,
+        "--exit-status", "--compact", "-i", "10",
+    ]
+    for attempt in range(NOT_FOUND_RETRY_LIMIT):
+        watch = subprocess.run(watch_cmd, stderr=subprocess.PIPE, text=True)
+        if watch.returncode == 0:
+            return run_id
+        stderr = (watch.stderr or "").strip()
+        # GitHub occasionally returns HTTP 404 right after workflow_dispatch before
+        # the run is indexed. Retry watching the same confirmed run_id without
+        # re-dispatching.
+        if attempt < NOT_FOUND_RETRY_LIMIT - 1 and _is_not_found_error(stderr):
+            print(f"Workflow run {run_id} not visible yet; retrying watch...", flush=True)
+            time.sleep(NOT_FOUND_RETRY_DELAY_SECONDS)
+            continue
+        if stderr:
+            print(stderr, file=sys.stderr, flush=True)
+        raise MaintenanceError(f"Check {workflow} run {run_id} in {repo}. Completion was not confirmed.")
+    return run_id
+
+
+def _poll_run_non_tty(repo: str, workflow: str, run_id: str) -> str:
+    view_cmd = ["gh", "run", "view", run_id, "--repo", repo, "--json", "status,conclusion"]
+    not_found_attempts = 0
+    last_state: tuple[str, str] | None = None
+    while True:
+        view = subprocess.run(view_cmd, capture_output=True, text=True)
+        if view.returncode != 0:
+            stderr = (view.stderr or "").strip()
+            if not_found_attempts < NOT_FOUND_RETRY_LIMIT - 1 and _is_not_found_error(stderr):
+                not_found_attempts += 1
+                print(f"Workflow run {run_id} not visible yet; retrying poll...", flush=True)
+                time.sleep(NOT_FOUND_RETRY_DELAY_SECONDS)
+                continue
+            if stderr:
+                print(stderr, file=sys.stderr, flush=True)
+            raise MaintenanceError(f"Check {workflow} run {run_id} in {repo}. Completion was not confirmed.")
+
+        not_found_attempts = 0
+        try:
+            payload = json.loads(view.stdout)
+        except json.JSONDecodeError as exc:
+            raise MaintenanceError(
+                f"Unexpected JSON polling {workflow} run {run_id} in {repo}: {exc}"
+            ) from None
+        status = str((payload or {}).get("status") or "").lower()
+        conclusion = str((payload or {}).get("conclusion") or "").lower()
+        state = (status, conclusion)
+        if state != last_state:
+            detail = f"{status} ({conclusion or 'unknown'})" if status == "completed" else (status or "unknown")
+            print(f"{workflow} run {run_id}: {detail}", flush=True)
+            last_state = state
+
+        if status == "completed":
+            if conclusion == "success":
+                return run_id
+            raise MaintenanceError(
+                f"Check {workflow} run {run_id} in {repo}. Run completed with conclusion '{conclusion or 'unknown'}'."
+            )
+        time.sleep(POLL_INTERVAL_SECONDS)
+
+
 def dispatch(repo: str, workflow: str, *, ref: str = "main", **inputs: str) -> str:
     """Watch exactly the run returned by GitHub. Never retry an ambiguous dispatch."""
     command = [
@@ -89,23 +162,9 @@ def dispatch(repo: str, workflow: str, *, ref: str = "main", **inputs: str) -> s
     if result.returncode or not run_id.isdecimal():
         raise MaintenanceError(f"Cannot confirm {workflow} dispatch. Inspect Actions in {repo} before retrying.")
     print(f"Watching {workflow} run {run_id} in {repo}", flush=True)
-    watch_cmd = ["gh", "run", "watch", run_id, "--repo", repo, "--exit-status"]
-    for attempt in range(5):
-        watch = subprocess.run(watch_cmd, stderr=subprocess.PIPE, text=True)
-        if watch.returncode == 0:
-            return run_id
-        stderr = (watch.stderr or "").strip()
-        # GitHub occasionally returns HTTP 404 right after workflow_dispatch before
-        # the run is indexed. Retry watching the same confirmed run_id without
-        # re-dispatching.
-        if attempt < 4 and ("404" in stderr or "not found" in stderr.lower()):
-            print(f"Workflow run {run_id} not visible yet; retrying watch...", flush=True)
-            time.sleep(3)
-            continue
-        if stderr:
-            print(stderr, file=sys.stderr, flush=True)
-        raise MaintenanceError(f"Check {workflow} run {run_id} in {repo}. Completion was not confirmed.")
-    return run_id
+    if sys.stdout.isatty():
+        return _watch_run_tty(repo, workflow, run_id)
+    return _poll_run_non_tty(repo, workflow, run_id)
 
 
 def dispatch_and_watch_enrollment(

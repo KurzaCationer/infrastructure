@@ -49,6 +49,11 @@ HETZNER_API = "https://api.hetzner.cloud/v1"
 CLOUDFLARE_API = "https://api.cloudflare.com/client/v4"
 TAILSCALE_API = "https://api.tailscale.com/api/v2"
 WAF_ENTRY_PATH = "/rulesets/phases/http_request_firewall_custom/entrypoint"
+PAUSE_EXIT_CODE = 42
+REQUIRED_CLEANUP_PREFIX = "/kurza-recovery-test"
+REQUIRED_CLEANUP_ZONE = "kurza.click"
+REQUIRED_CLEANUP_TAG_PREFIX = "tag:kurza-test-"
+REQUIRED_CLEANUP_SERVICE = "svc:argocd-rebuild"
 PHASES = (
     "preflight",
     "prod_baseline",
@@ -68,6 +73,15 @@ PHASES = (
 
 class RehearsalError(RuntimeError):
     """Raised when a recovery rehearsal phase fails safely."""
+
+
+class PauseExit(Exception):
+    """Raised internally in --pause-exit mode to stop cleanly with exit code 42."""
+
+    def __init__(self, phase: str, pause_id: str) -> None:
+        super().__init__(f"Paused for operator action at {phase} ({pause_id})")
+        self.phase = phase
+        self.pause_id = pause_id
 
 
 def utc_now() -> dt.datetime:
@@ -426,6 +440,7 @@ def check_rehearsal_availability(
     explicit_location: str | None,
     skip: bool,
     prompt_fn: Callable[[str], str] = input,
+    non_interactive: bool = False,
 ) -> str:
     if skip:
         print("Skipping Hetzner availability check (--skip-availability-check).", flush=True)
@@ -438,6 +453,11 @@ def check_rehearsal_availability(
         report = ha.check_availability(server_type=server_type, locations=locations)
     except ha.AvailabilityError as exc:
         print(f"WARNING: Could not check Hetzner availability via radar.iodev.org ({exc}).", file=sys.stderr)
+        if non_interactive:
+            raise RehearsalError(
+                "Could not verify Hetzner availability in --pause-exit mode. "
+                "Re-run with --skip-availability-check to rely on Hetzner API fallback."
+            ) from None
         answer = prompt_fn("Continue anyway and rely on Hetzner API fallback? [y/N]: ").strip().lower()
         if answer not in {"y", "yes"}:
             raise RehearsalError("Aborted because Hetzner availability could not be verified.") from None
@@ -452,6 +472,67 @@ def check_rehearsal_availability(
     chosen = choose_location_input(explicit_location, report.available_locations)
     print(f"Selected deploy location input: {chosen}", flush=True)
     return chosen
+
+
+def verify_leap_micro_snapshot(test_profile: dict[str, Any]) -> dict[str, Any]:
+    """Fail fast if the recovery-test Hetzner project has no Leap Micro ARM snapshot."""
+    region = str(test_profile["awsRegion"])
+    prefix = str(test_profile["parameterPrefix"])
+    server_type = str(test_profile["serverType"])
+    expected_arch = "arm" if server_type.startswith("cax") else "x86"
+    token = read_ssm_rehearsal_secret(f"{prefix}/provisioning/hcloud-token", region, prefix)
+    _, payload = http_json(
+        "GET",
+        f"{HETZNER_API}/images?type=snapshot&per_page=50",
+        headers={"Authorization": f"Bearer {token}"},
+        redact=(token,),
+    )
+    images = (payload or {}).get("images") or []
+    matches: list[dict[str, Any]] = []
+    for image in images:
+        if not isinstance(image, dict):
+            continue
+        if str(image.get("status") or "available").lower() != "available":
+            continue
+        if str(image.get("architecture") or "").lower() != expected_arch:
+            continue
+        labels = image.get("labels") or {}
+        if not isinstance(labels, dict):
+            labels = {}
+        label_os = str(labels.get("kube-hetzner/os") or "").lower()
+        label_arch = str(labels.get("kube-hetzner/arch") or "").lower()
+        if label_arch and label_arch != expected_arch:
+            continue
+        desc = str(image.get("description") or "").lower()
+        is_leapmicro = (
+            label_os == "leapmicro"
+            or str(labels.get("leapmicro-snapshot") or "").lower() == "yes"
+            or (not label_os and ("leap micro" in desc or "leapmicro" in desc))
+        )
+        if is_leapmicro:
+            matches.append(image)
+
+    if not matches:
+        raise RehearsalError(
+            f"No available Leap Micro {expected_arch.upper()} snapshot found in the recovery-test Hetzner project "
+            f"(checked GET /images?type=snapshot for architecture={expected_arch} with "
+            "leapmicro-snapshot=yes or kube-hetzner/os=leapmicro). "
+            f"Build one in the recovery-test project first with: "
+            f"HCLOUD_TOKEN=<recovery-test-token> bash images/build.sh {expected_arch}"
+        )
+
+    matches.sort(key=lambda item: str(item.get("created") or ""), reverse=True)
+    chosen = matches[0]
+    print(
+        f"Confirmed Hetzner Leap Micro {expected_arch.upper()} snapshot: "
+        f"{chosen.get('description') or chosen.get('name') or 'unnamed'} (id={chosen.get('id')}).",
+        flush=True,
+    )
+    return {
+        "id": chosen.get("id"),
+        "description": chosen.get("description") or "",
+        "architecture": expected_arch,
+    }
 
 
 def verify_rehearsal_clean(test_profile: dict[str, Any]) -> None:
@@ -576,6 +657,7 @@ def audit_leftovers(
     test_profile: dict[str, Any],
     *,
     prompt_fn: Callable[[str], str] = input,
+    non_interactive: bool = False,
 ) -> dict[str, Any]:
     region = str(test_profile["awsRegion"])
     prefix = str(test_profile["parameterPrefix"])
@@ -674,12 +756,224 @@ def audit_leftovers(
             raise RehearsalError(f"Tailscale read API returned HTTP {dev_code}/{svc_code}")
     except RehearsalError as exc:
         print(f"Tailscale auto-audit unavailable ({exc}). Check manually in the Tailscale admin console.")
-        answer = prompt_fn(
-            f"Confirm zero leftover devices ({', '.join(sorted(ts_tags))}) and no backends on {ts_service}? [y/N]: "
-        ).strip().lower()
-        result["tailscale"] = {"checked": "manual", "confirmed_clean": answer in {"y", "yes"}}
+        if non_interactive:
+            result["tailscale"] = {"checked": "manual", "confirmed_clean": None}
+        else:
+            answer = prompt_fn(
+                f"Confirm zero leftover devices ({', '.join(sorted(ts_tags))}) and no backends on {ts_service}? [y/N]: "
+            ).strip().lower()
+            result["tailscale"] = {"checked": "manual", "confirmed_clean": answer in {"y", "yes"}}
 
     return result
+
+
+def verify_rehearsal_cleanup_scope(test_profile: dict[str, Any]) -> None:
+    """Fail closed unless test_profile strictly targets the isolated recovery-test identifiers."""
+    if test_profile.get("profile") != "recovery-test":
+        raise RehearsalError(
+            f"Refusing leftover cleanup: profile must be 'recovery-test', got {test_profile.get('profile')!r}."
+        )
+    prefix = str(test_profile.get("parameterPrefix") or "").rstrip("/")
+    if prefix != REQUIRED_CLEANUP_PREFIX:
+        raise RehearsalError(
+            f"Refusing leftover cleanup: parameterPrefix must be '{REQUIRED_CLEANUP_PREFIX}', got {prefix!r}."
+        )
+    accounts = test_profile.get("accounts")
+    if not isinstance(accounts, dict) or len(accounts) != 1:
+        raise RehearsalError("Refusing leftover cleanup: expected exactly 1 single-zone Cloudflare account.")
+    account = next(iter(accounts.values()))
+    zones = account.get("zones") if isinstance(account, dict) else None
+    if not isinstance(zones, list) or len(zones) != 1 or zones[0].get("name") != REQUIRED_CLEANUP_ZONE:
+        raise RehearsalError(
+            f"Refusing leftover cleanup: DNS zone must strictly be '{REQUIRED_CLEANUP_ZONE}'."
+        )
+    for host_key in ("pocketHost", "probeHost"):
+        host = str(test_profile.get(host_key) or "")
+        if not host.endswith(f".{REQUIRED_CLEANUP_ZONE}"):
+            raise RehearsalError(
+                f"Refusing leftover cleanup: {host_key} '{host}' is outside '{REQUIRED_CLEANUP_ZONE}'."
+            )
+    ts_cfg = test_profile.get("tailscale") or {}
+    for tag_key in ("nodeTag", "operatorTag", "proxyTag", "ingressTag"):
+        tag = str(ts_cfg.get(tag_key) or "")
+        if not tag.startswith(REQUIRED_CLEANUP_TAG_PREFIX):
+            raise RehearsalError(
+                f"Refusing leftover cleanup: tailscale.{tag_key} '{tag}' does not start with '{REQUIRED_CLEANUP_TAG_PREFIX}'."
+            )
+    service_name = str(ts_cfg.get("serviceName") or "")
+    if service_name != REQUIRED_CLEANUP_SERVICE:
+        raise RehearsalError(
+            f"Refusing leftover cleanup: tailscale.serviceName must be '{REQUIRED_CLEANUP_SERVICE}', got {service_name!r}."
+        )
+
+
+def cleanup_leftovers(
+    test_profile: dict[str, Any],
+    *,
+    prompt_fn: Callable[[str], str] = input,
+    non_interactive: bool = False,
+) -> dict[str, Any]:
+    """Delete strictly-scoped recovery-test leftovers and re-run audit_leftovers."""
+    verify_rehearsal_cleanup_scope(test_profile)
+
+    region = str(test_profile["awsRegion"])
+    prefix = REQUIRED_CLEANUP_PREFIX
+    zone_name = REQUIRED_CLEANUP_ZONE
+    waf_ref = str(test_profile["wafRuleRef"])
+    txt_owner = str(next(iter(test_profile["accounts"].values()))["txtOwnerId"])
+    rehearsal_hosts = {str(test_profile["pocketHost"]), str(test_profile["probeHost"])}
+    ts_cfg = test_profile["tailscale"]
+    ts_tags = {
+        str(ts_cfg["nodeTag"]),
+        str(ts_cfg["operatorTag"]),
+        str(ts_cfg["proxyTag"]),
+        str(ts_cfg["ingressTag"]),
+    }
+
+    deleted_dns: list[str] = []
+    deleted_waf = False
+    skipped_waf_enabled = False
+    deleted_devices: list[str] = []
+    skipped_online_devices: list[str] = []
+    deleted_services: list[str] = []
+    tailscale_error: str | None = None
+
+    # 1. Cloudflare DNS/TXT records strictly within kurza.click.
+    dns_token = read_ssm_rehearsal_secret(f"{prefix}/networking/cloudflare-external-dns-token", region, prefix)
+    dns_headers = {"Authorization": f"Bearer {dns_token}"}
+    _, zones_data = http_json("GET", f"{CLOUDFLARE_API}/zones?name={zone_name}", headers=dns_headers, redact=(dns_token,))
+    zones = (zones_data or {}).get("result") or []
+    if len(zones) != 1 or zones[0].get("name") != zone_name:
+        raise RehearsalError(f"Expected 1 Cloudflare zone named '{zone_name}'; found {len(zones)}.")
+    zone_id = str(zones[0]["id"])
+    _, rec_data = http_json(
+        "GET", f"{CLOUDFLARE_API}/zones/{zone_id}/dns_records?per_page=100",
+        headers=dns_headers, redact=(dns_token,),
+    )
+    for rec in (rec_data or {}).get("result", []):
+        rname = str(rec.get("name") or "")
+        rid = str(rec.get("id") or "")
+        if not rid or (rname != zone_name and not rname.endswith(f".{zone_name}")):
+            continue
+        is_rehearsal_rec = (
+            rname in rehearsal_hosts
+            or txt_owner in str(rec.get("content") or "")
+            or any(host in rname for host in rehearsal_hosts)
+        )
+        if not is_rehearsal_rec:
+            continue
+        http_json(
+            "DELETE", f"{CLOUDFLARE_API}/zones/{zone_id}/dns_records/{rid}",
+            headers=dns_headers, allow_statuses=(404,), redact=(dns_token,),
+        )
+        label = f"{rec.get('type')} {rname}"
+        deleted_dns.append(label)
+        print(f"Deleted leftover rehearsal DNS record: {label}", flush=True)
+
+    # 2. Disabled rehearsal Cloudflare WAF rule strictly matching wafRuleRef.
+    waf_token = read_ssm_rehearsal_secret(f"{prefix}/provisioning/cf-waf-token", region, prefix)
+    waf_headers = {"Authorization": f"Bearer {waf_token}"}
+    waf_status, waf_data = http_json(
+        "GET", f"{CLOUDFLARE_API}/zones/{zone_id}{WAF_ENTRY_PATH}",
+        headers=waf_headers, allow_statuses=(404,), redact=(waf_token,),
+    )
+    if waf_status == 200:
+        ruleset = (waf_data or {}).get("result") or {}
+        ruleset_id = str(ruleset.get("id") or "")
+        for rule in ruleset.get("rules") or []:
+            if rule.get("ref") != waf_ref:
+                continue
+            if rule.get("enabled") is not False:
+                skipped_waf_enabled = True
+                print(
+                    f"Skipping rehearsal WAF rule '{waf_ref}' because it is still enabled.",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                continue
+            rule_id = str(rule.get("id") or "")
+            if ruleset_id and rule_id:
+                http_json(
+                    "DELETE", f"{CLOUDFLARE_API}/zones/{zone_id}/rulesets/{ruleset_id}/rules/{rule_id}",
+                    headers=waf_headers, allow_statuses=(404,), redact=(waf_token,),
+                )
+                deleted_waf = True
+                print(f"Deleted disabled rehearsal WAF rule '{waf_ref}' (id={rule_id}).", flush=True)
+
+    # 3. Offline tag:kurza-test-* Tailscale devices and svc:argocd-rebuild.
+    try:
+        ts_id = read_ssm_rehearsal_secret(f"{prefix}/networking/tailscale-operator-client-id", region, prefix)
+        ts_secret = read_ssm_rehearsal_secret(f"{prefix}/networking/tailscale-operator-client-secret", region, prefix)
+        _, token_data = http_json(
+            "POST", f"{TAILSCALE_API}/oauth/token",
+            form_body={"grant_type": "client_credentials", "client_id": ts_id, "client_secret": ts_secret},
+            redact=(ts_secret,),
+        )
+        access_token = str((token_data or {}).get("access_token") or "")
+        ts_headers = {"Authorization": f"Bearer {access_token}"}
+        dev_code, dev_data = http_json(
+            "GET", f"{TAILSCALE_API}/tailnet/-/devices?fields=all",
+            headers=ts_headers, allow_statuses=(401, 403), redact=(access_token,),
+        )
+        svc_code, svc_data = http_json(
+            "GET", f"{TAILSCALE_API}/tailnet/-/services",
+            headers=ts_headers, allow_statuses=(401, 403), redact=(access_token,),
+        )
+        if dev_code != 200 or svc_code != 200:
+            raise RehearsalError(f"Tailscale API returned HTTP {dev_code}/{svc_code}")
+
+        for device in (dev_data or {}).get("devices", []):
+            tags = [str(t) for t in (device.get("tags") or [])]
+            if not ts_tags.intersection(tags):
+                continue
+            if not all(tag.startswith(REQUIRED_CLEANUP_TAG_PREFIX) for tag in tags):
+                continue
+            hostname = str(device.get("hostname") or device.get("name") or "")
+            if device.get("connectedToControl") is True:
+                skipped_online_devices.append(hostname)
+                print(f"Skipping online rehearsal Tailscale device '{hostname}'.", file=sys.stderr, flush=True)
+                continue
+            if device.get("connectedToControl") is not False:
+                skipped_online_devices.append(hostname)
+                continue
+            device_id = str(device.get("id") or "")
+            if device_id:
+                http_json(
+                    "DELETE", f"{TAILSCALE_API}/device/{device_id}",
+                    headers=ts_headers, allow_statuses=(404,), redact=(access_token,),
+                )
+                deleted_devices.append(hostname)
+                print(f"Deleted offline rehearsal Tailscale device '{hostname}' (id={device_id}).", flush=True)
+
+        services = (svc_data or {}).get("vipServices") or (svc_data or {}).get("services") or []
+        bare_service = REQUIRED_CLEANUP_SERVICE.removeprefix("svc:")
+        for svc in services:
+            sname = str(svc.get("name") or "")
+            if sname not in {REQUIRED_CLEANUP_SERVICE, bare_service}:
+                continue
+            http_json(
+                "DELETE", f"{TAILSCALE_API}/tailnet/-/services/{REQUIRED_CLEANUP_SERVICE}",
+                headers=ts_headers, allow_statuses=(404,), redact=(access_token,),
+            )
+            deleted_services.append(REQUIRED_CLEANUP_SERVICE)
+            print(f"Deleted rehearsal Tailscale service '{REQUIRED_CLEANUP_SERVICE}'.", flush=True)
+    except RehearsalError as exc:
+        tailscale_error = str(exc)
+        print(f"Tailscale leftover cleanup unavailable ({exc}).", file=sys.stderr, flush=True)
+
+    re_audit = audit_leftovers(test_profile, prompt_fn=prompt_fn, non_interactive=non_interactive)
+    return {
+        "deleted": {
+            "dns_records": deleted_dns,
+            "waf_rule_deleted": deleted_waf,
+            "skipped_waf_enabled": skipped_waf_enabled,
+            "tailscale_devices": deleted_devices,
+            "skipped_online_devices": skipped_online_devices,
+            "tailscale_services": deleted_services,
+            "tailscale_error": tailscale_error,
+        },
+        "audit": re_audit,
+    }
 
 
 @dataclass
@@ -743,6 +1037,8 @@ class RehearsalRunner:
             "location_override": self.args.location,
             "skip_availability_check": bool(self.args.skip_availability_check),
             "completed_phases": [],
+            "completed_substeps": [],
+            "pending_pause": None,
             "phase_timings": {},
             "operator_wait_recovery_s": 0.0,
             "workflow_runs": [],
@@ -750,14 +1046,60 @@ class RehearsalRunner:
             "t1_utc": None,
         }
 
-    def _pause_for_operator(self, instructions: list[str], *, count_in_recovery: bool = False) -> float:
+    def _pause_for_operator(
+        self,
+        pause_id: str,
+        instructions: list[str],
+        *,
+        phase: str,
+        count_in_recovery: bool = False,
+    ) -> float:
+        completed_substeps = self.state.setdefault("completed_substeps", [])
+        if pause_id in completed_substeps:
+            return 0.0
+
+        pending = self.state.get("pending_pause")
+        if isinstance(pending, dict) and pending.get("id") == pause_id:
+            waited = 0.0
+            paused_at = pending.get("paused_at_utc")
+            if isinstance(paused_at, str) and paused_at:
+                waited = max(0.0, (utc_now() - parse_utc(paused_at)).total_seconds())
+            if count_in_recovery:
+                self.state["operator_wait_recovery_s"] = float(self.state.get("operator_wait_recovery_s", 0.0)) + waited
+            self.state["pending_pause"] = None
+            completed_substeps.append(pause_id)
+            self._save()
+            return waited
+
+        if getattr(self.args, "pause_exit", False):
+            resume_flags = f"--resume {self.state['run_id']} --pause-exit"
+            if getattr(self.args, "cleanup_leftovers", False):
+                resume_flags += " --cleanup-leftovers"
+            self.state["pending_pause"] = {
+                "id": pause_id,
+                "phase": phase,
+                "instructions": list(instructions),
+                "paused_at_utc": format_utc(utc_now()),
+                "count_in_recovery": count_in_recovery,
+            }
+            self._save()
+            pocket.banner(
+                "OPERATOR ACTION REQUIRED (--pause-exit)",
+                *instructions,
+                "",
+                "Checkpoint saved. After completing the steps above, resume with:",
+                f"  python scripts/run-recovery-test.py {resume_flags}",
+            )
+            raise PauseExit(phase, pause_id)
+
         pocket.banner("OPERATOR ACTION REQUIRED", *instructions)
         start = time.monotonic()
         self.prompt_fn("Press Enter once done to continue (Ctrl-C to stop and resume later)...")
         waited = time.monotonic() - start
         if count_in_recovery:
             self.state["operator_wait_recovery_s"] = float(self.state.get("operator_wait_recovery_s", 0.0)) + waited
-            self._save()
+        completed_substeps.append(pause_id)
+        self._save()
         return waited
 
     def _dispatch_rehearsal(self, action: str, **inputs: str) -> str:
@@ -817,11 +1159,13 @@ class RehearsalRunner:
             self.state["ref"] = ref
             self.state["head_sha"] = head_sha
             verify_rehearsal_clean(self.test_profile)
+            self.state["leap_micro_snapshot"] = verify_leap_micro_snapshot(self.test_profile)
             loc = check_rehearsal_availability(
                 self.test_profile,
                 explicit_location=self.state.get("location_override"),
                 skip=bool(self.state.get("skip_availability_check")),
                 prompt_fn=self.prompt_fn,
+                non_interactive=bool(getattr(self.args, "pause_exit", False)),
             )
             self.state["initial_location_input"] = loc
             pocket.banner(
@@ -835,9 +1179,16 @@ class RehearsalRunner:
                 f"Run dir:       {self.paths.run_dir}",
             )
             if not self.args.yes:
-                confirm = self.prompt_fn("Type 'run-recovery-test' to start the sudden-loss rehearsal: ").strip()
-                if confirm != "run-recovery-test":
-                    raise RehearsalError("Rehearsal cancelled by operator.")
+                if getattr(self.args, "pause_exit", False):
+                    waited += self._pause_for_operator(
+                        "preflight:confirm",
+                        ["Review the REHEARSAL PLAN above, then resume to begin the sudden-loss rehearsal."],
+                        phase=phase,
+                    )
+                else:
+                    confirm = self.prompt_fn("Type 'run-recovery-test' to start the sudden-loss rehearsal: ").strip()
+                    if confirm != "run-recovery-test":
+                        raise RehearsalError("Rehearsal cancelled by operator.")
             self._save()
 
         elif phase == "prod_baseline":
@@ -866,25 +1217,37 @@ class RehearsalRunner:
         elif phase == "initial_enrollment":
             pocket_host = str(self.test_profile["pocketHost"])
             ts_host = f"{self.test_profile['tailscale']['serviceHost']}.{self.test_profile['tailscaleMagicDnsDomain']}"
-            waited += self._pause_for_operator([
-                f"1. Open https://{pocket_host}/signup/setup from an allowlisted operator IP.",
-                "2. Create the rehearsal administrator account and enroll a test passkey.",
-            ])
-            run_cmd(
+            waited += self._pause_for_operator(
+                "initial_enrollment:setup",
                 [
-                    sys.executable, str(SCRIPTS_DIR / "restore-pocket-id.py"),
-                    "--profile", "recovery-test",
-                    "--ref", self.state["ref"],
-                    "--repository", self.state["repository"],
-                    "--kubeconfig", self.state["kubeconfig_path"],
-                    "--release-only", "--yes",
+                    f"1. Open https://{pocket_host}/signup/setup from an allowlisted operator IP.",
+                    "2. Create the rehearsal administrator account and enroll a test passkey.",
                 ],
-                capture=False,
+                phase=phase,
             )
-            waited += self._pause_for_operator([
-                f"1. Open https://{pocket_host} and add the test user to 'argocd-admins'.",
-                f"2. Confirm Argo CD SSO sign-in works at https://{ts_host}.",
-            ])
+            completed_substeps = self.state.setdefault("completed_substeps", [])
+            if "initial_enrollment:release" not in completed_substeps:
+                run_cmd(
+                    [
+                        sys.executable, str(SCRIPTS_DIR / "restore-pocket-id.py"),
+                        "--profile", "recovery-test",
+                        "--ref", self.state["ref"],
+                        "--repository", self.state["repository"],
+                        "--kubeconfig", self.state["kubeconfig_path"],
+                        "--release-only", "--yes",
+                    ],
+                    capture=False,
+                )
+                completed_substeps.append("initial_enrollment:release")
+                self._save()
+            waited += self._pause_for_operator(
+                "initial_enrollment:verify_sso",
+                [
+                    f"1. Open https://{pocket_host} and add the test user to 'argocd-admins'.",
+                    f"2. Confirm Argo CD SSO sign-in works at https://{ts_host}.",
+                ],
+                phase=phase,
+            )
 
         elif phase == "pre_loss_backup":
             self.state["pre_loss_backup"] = self._capture_and_verify_backup()
@@ -895,6 +1258,7 @@ class RehearsalRunner:
                 explicit_location=self.state.get("location_override"),
                 skip=bool(self.state.get("skip_availability_check")),
                 prompt_fn=self.prompt_fn,
+                non_interactive=bool(getattr(self.args, "pause_exit", False)),
             )
             self.state["recovery_location_input"] = loc
             bucket = str(self.test_profile["tfStateBucket"])
@@ -928,6 +1292,7 @@ class RehearsalRunner:
                 explicit_location=self.state.get("location_override"),
                 skip=bool(self.state.get("skip_availability_check")),
                 prompt_fn=self.prompt_fn,
+                non_interactive=bool(getattr(self.args, "pause_exit", False)),
             )
             self.state["recovery_location_input"] = loc_input
             self._dispatch_rehearsal("deploy", location=loc_input)
@@ -962,25 +1327,39 @@ class RehearsalRunner:
         elif phase == "verify_login_and_release":
             pocket_host = str(self.test_profile["pocketHost"])
             ts_host = f"{self.test_profile['tailscale']['serviceHost']}.{self.test_profile['tailscaleMagicDnsDomain']}"
-            waited += self._pause_for_operator([
-                f"1. Open https://{pocket_host} (while restricted to operator IP).",
-                "2. Verify the pre-loss test passkey signs in cleanly.",
-            ], count_in_recovery=True)
-            run_cmd(
+            waited += self._pause_for_operator(
+                "verify_login_and_release:restricted_login",
                 [
-                    sys.executable, str(SCRIPTS_DIR / "restore-pocket-id.py"),
-                    "--profile", "recovery-test",
-                    "--ref", self.state["ref"],
-                    "--repository", self.state["repository"],
-                    "--kubeconfig", self.state["kubeconfig_path"],
-                    "--release-only", "--yes",
+                    f"1. Open https://{pocket_host} (while restricted to operator IP).",
+                    "2. Verify the pre-loss test passkey signs in cleanly.",
                 ],
-                capture=False,
+                phase=phase,
+                count_in_recovery=True,
             )
-            waited += self._pause_for_operator([
-                f"1. Verify test passkey sign-in on https://{pocket_host}.",
-                f"2. Verify Argo CD SSO sign-in on https://{ts_host}.",
-            ], count_in_recovery=True)
+            completed_substeps = self.state.setdefault("completed_substeps", [])
+            if "verify_login_and_release:release" not in completed_substeps:
+                run_cmd(
+                    [
+                        sys.executable, str(SCRIPTS_DIR / "restore-pocket-id.py"),
+                        "--profile", "recovery-test",
+                        "--ref", self.state["ref"],
+                        "--repository", self.state["repository"],
+                        "--kubeconfig", self.state["kubeconfig_path"],
+                        "--release-only", "--yes",
+                    ],
+                    capture=False,
+                )
+                completed_substeps.append("verify_login_and_release:release")
+                self._save()
+            waited += self._pause_for_operator(
+                "verify_login_and_release:public_sso",
+                [
+                    f"1. Verify test passkey sign-in on https://{pocket_host}.",
+                    f"2. Verify Argo CD SSO sign-in on https://{ts_host}.",
+                ],
+                phase=phase,
+                count_in_recovery=True,
+            )
 
         elif phase == "post_recovery_verify_and_backup":
             pocket_host = str(self.test_profile["pocketHost"])
@@ -1001,22 +1380,44 @@ class RehearsalRunner:
                     print(f"  - {item}", file=sys.stderr)
             else:
                 print("Production S3 metadata, Pocket ID HTTPS, and DNS match baseline.", flush=True)
-            pocket.banner(
-                "OPERATOR ACTION REQUIRED",
-                "Spot-check that production Cloudflare WAF rules and Tailscale svc:argocd backends are unchanged.",
-            )
-            t_wait = time.monotonic()
-            answer = self.prompt_fn("Confirm production Cloudflare WAF and Tailscale svc:argocd are unchanged? [y/N]: ").strip().lower()
-            waited += time.monotonic() - t_wait
+            if getattr(self.args, "pause_exit", False):
+                waited += self._pause_for_operator(
+                    "prod_isolation_diff:confirm",
+                    ["Spot-check that production Cloudflare WAF rules and Tailscale svc:argocd backends are unchanged."],
+                    phase=phase,
+                )
+                manual_confirmed = True
+            else:
+                pocket.banner(
+                    "OPERATOR ACTION REQUIRED",
+                    "Spot-check that production Cloudflare WAF rules and Tailscale svc:argocd backends are unchanged.",
+                )
+                t_wait = time.monotonic()
+                answer = self.prompt_fn("Confirm production Cloudflare WAF and Tailscale svc:argocd are unchanged? [y/N]: ").strip().lower()
+                waited += time.monotonic() - t_wait
+                manual_confirmed = answer in {"y", "yes"}
             self.state["prod_diff"] = {
                 "unchanged": not diffs,
                 "changes": diffs,
-                "manual_confirmed": answer in {"y", "yes"},
+                "manual_confirmed": manual_confirmed,
             }
 
         elif phase == "destroy_and_audit":
             self._dispatch_rehearsal("destroy", confirmation="destroy", recovery="verified")
-            self.state["leftover_audit"] = audit_leftovers(self.test_profile, prompt_fn=self.prompt_fn)
+            non_interactive = bool(getattr(self.args, "pause_exit", False))
+            self.state["leftover_audit"] = audit_leftovers(
+                self.test_profile,
+                prompt_fn=self.prompt_fn,
+                non_interactive=non_interactive,
+            )
+            if getattr(self.args, "cleanup_leftovers", False):
+                cleanup_result = cleanup_leftovers(
+                    self.test_profile,
+                    prompt_fn=self.prompt_fn,
+                    non_interactive=non_interactive,
+                )
+                self.state["leftover_cleanup"] = cleanup_result["deleted"]
+                self.state["leftover_audit"] = cleanup_result["audit"]
 
         else:
             raise RehearsalError(f"Unknown phase: {phase}")
@@ -1093,12 +1494,27 @@ class RehearsalRunner:
                     continue
                 current_phase = phase
                 self._run_phase(phase)
+            if (
+                getattr(self.args, "cleanup_leftovers", False)
+                and "destroy_and_audit" in completed
+                and not self.state.get("leftover_cleanup")
+            ):
+                cleanup_result = cleanup_leftovers(
+                    self.test_profile,
+                    prompt_fn=self.prompt_fn,
+                    non_interactive=bool(getattr(self.args, "pause_exit", False)),
+                )
+                self.state["leftover_cleanup"] = cleanup_result["deleted"]
+                self.state["leftover_audit"] = cleanup_result["audit"]
+                self._save()
             report = self.build_report()
             self.paths.report_file.write_text(report, encoding="utf-8")
             pocket.set_restrictive_permissions(self.paths.report_file)
             print("\n" + report, flush=True)
             print(f"Saved report to {self.paths.report_file}", flush=True)
             return 0
+        except PauseExit:
+            return PAUSE_EXIT_CODE
         except (RehearsalError, pocket.MaintenanceError, ha.AvailabilityError, KeyboardInterrupt) as exc:
             self.state["last_error"] = f"{current_phase}: {exc}"
             self._save()
@@ -1125,6 +1541,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--location", choices=("auto", "nbg1", "fsn1", "hel1"), default=None)
     parser.add_argument("--skip-availability-check", action="store_true")
     parser.add_argument("--yes", action="store_true", help="Skip the initial upfront confirmation prompt.")
+    parser.add_argument(
+        "--pause-exit",
+        action="store_true",
+        help="Save checkpoint, print operator instructions, and exit with code 42 instead of blocking on input().",
+    )
+    parser.add_argument(
+        "--cleanup-leftovers",
+        action="store_true",
+        help=(
+            "Opt-in post-destroy cleanup of strictly-verified recovery-test leftovers "
+            "(kurza.click DNS/TXT, disabled WAF rule, offline tag:kurza-test-* devices, svc:argocd-rebuild), "
+            "followed by a fresh audit_leftovers pass."
+        ),
+    )
     return parser.parse_args(argv)
 
 
