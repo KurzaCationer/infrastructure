@@ -215,8 +215,9 @@ Next manual steps (never automated by this script):
    and attach the policies created by `00-foundation`.
 2. In Tailscale, create separate tags (`tag:test-ci`, `tag:kurza-test-cluster`,
    `tag:kurza-test-k8s-operator`, `tag:kurza-test-k8s-proxy`, `tag:kurza-test-argocd`),
-   reserve `svc:argocd-rebuild`, restrict runner/node federations to `environment:{DEFAULT_ENVIRONMENT}`,
-   and add ACL grants denying access to production endpoints.
+   let the Tailscale Kubernetes operator create and own `svc:argocd-rebuild` automatically
+   (do not pre-create it manually in the admin console), restrict runner/node federations
+   to `environment:{DEFAULT_ENVIRONMENT}`, and add ACL grants denying access to production endpoints.
 3. Populate SSM SecureString parameters under `{prefix}/` in `{config['aws_region']}`:
    - `{prefix}/provisioning/hcloud-token` (isolated Hetzner project token)
    - `{prefix}/provisioning/cf-waf-token` (scoped strictly to `kurza.click`, Zone Read + WAF Edit)

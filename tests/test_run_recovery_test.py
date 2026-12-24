@@ -123,6 +123,56 @@ class RunRecoveryTestHelpers(unittest.TestCase):
             ("DELETE", "https://api.hetzner.cloud/v1/servers/42"),
         ])
 
+    def test_delete_verified_cluster_sidecars_removes_named_resources_and_orphaned_csi_volumes(self):
+        raw = json.dumps({
+            "version": 4,
+            "resources": [
+                {"mode": "managed", "type": "hcloud_firewall", "instances": [{"attributes": {"id": "10", "name": "kurza-recovery-test"}}]},
+                {"mode": "managed", "type": "hcloud_network", "instances": [{"attributes": {"id": "20", "name": "kurza-recovery-test"}}]},
+                {"mode": "managed", "type": "hcloud_placement_group", "instances": [{"attributes": {"id": "30", "name": "kurza-recovery-test-control-plane"}}]},
+                {"mode": "managed", "type": "hcloud_ssh_key", "instances": [{"attributes": {"id": "40", "name": "kurza-recovery-test"}}]},
+            ],
+        })
+        calls = []
+
+        def fake_http(method, url, **kwargs):
+            calls.append((method, url))
+            if method == "GET" and url.endswith("/firewalls/10"):
+                return (200, {"firewall": {"id": 10, "name": "kurza-recovery-test"}})
+            if method == "GET" and url.endswith("/networks/20"):
+                return (200, {"network": {"id": 20, "name": "kurza-recovery-test"}})
+            if method == "GET" and url.endswith("/placement_groups/30"):
+                return (404, {})
+            if method == "GET" and url.endswith("/ssh_keys/40"):
+                return (200, {"ssh_key": {"id": 40, "name": "kurza-recovery-test"}})
+            if method == "GET" and url.endswith("/volumes"):
+                return (200, {"volumes": [
+                    {"id": 91, "name": "pvc-dead", "server": None, "labels": {"csi.hetzner.cloud/managed": "true"}},
+                    {"id": 92, "name": "pvc-attached", "server": 555, "labels": {"csi.hetzner.cloud/managed": "true"}},
+                    {"id": 93, "name": "unrelated-vol", "server": None, "labels": {}},
+                ]})
+            return (200, {})
+
+        with patch.object(MOD, "http_json", side_effect=fake_http):
+            deleted = MOD.delete_verified_cluster_sidecars(raw, "kurza-recovery-test", "tok")
+
+        self.assertEqual(
+            deleted,
+            ["firewalls/kurza-recovery-test", "networks/kurza-recovery-test", "ssh_keys/kurza-recovery-test", "volumes/pvc-dead"],
+        )
+        self.assertIn(("DELETE", "https://api.hetzner.cloud/v1/volumes/91"), calls)
+        self.assertNotIn(("DELETE", "https://api.hetzner.cloud/v1/volumes/92"), calls)
+        self.assertNotIn(("DELETE", "https://api.hetzner.cloud/v1/volumes/93"), calls)
+
+        bad_raw = json.dumps({
+            "version": 4,
+            "resources": [
+                {"mode": "managed", "type": "hcloud_network", "instances": [{"attributes": {"id": "20", "name": "kurza-infrastructure"}}]},
+            ],
+        })
+        with self.assertRaisesRegex(MOD.RehearsalError, "does not match"):
+            MOD.delete_verified_cluster_sidecars(bad_raw, "kurza-recovery-test", "tok")
+
     def test_prod_diff_and_report_format(self):
         base = {
             "states": {"cluster/terraform.tfstate": {"etag": "a", "version_id": "1"}},

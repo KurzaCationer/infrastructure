@@ -12,7 +12,7 @@ Use this checklist before the first [Deploy](../.github/workflows/deploy.yml). T
 
 ## 2. Configure private access
 
-Enable MagicDNS and HTTPS certificates. Reserve `svc:argocd`. Restrict both federations to this repository’s `main` branch.
+Enable MagicDNS and HTTPS certificates. Let the Tailscale Kubernetes operator create and own `svc:argocd` automatically (do not manually pre-create it in the Tailscale admin console, or the operator will refuse to adopt it). Restrict both federations to this repository’s `main` branch.
 
 | Tailscale identity | Access | Tag |
 | --- | --- | --- |

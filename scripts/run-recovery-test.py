@@ -475,6 +475,14 @@ def verify_rehearsal_clean(test_profile: dict[str, Any]) -> None:
         )
 
 
+HETZNER_CLUSTER_SIDECARS = (
+    ("hcloud_firewall", "firewalls", "firewall"),
+    ("hcloud_network", "networks", "network"),
+    ("hcloud_placement_group", "placement_groups", "placement_group"),
+    ("hcloud_ssh_key", "ssh_keys", "ssh_key"),
+)
+
+
 def delete_verified_server(server_info: dict[str, Any], hcloud_token: str) -> None:
     sid = server_info["id"]
     expected_name = server_info["name"]
@@ -487,6 +495,68 @@ def delete_verified_server(server_info: dict[str, Any], hcloud_token: str) -> No
         )
     http_json("DELETE", f"{HETZNER_API}/servers/{sid}", headers=headers, redact=(hcloud_token,))
     print(f"Deleted Hetzner server '{expected_name}' (id={sid}).", flush=True)
+
+
+def delete_verified_cluster_sidecars(raw_cluster_state: str, expected_name: str, hcloud_token: str) -> list[str]:
+    """Delete dead cluster's Hetzner firewall/network/placement_group/ssh_key and orphaned CSI volumes.
+
+    Because the rehearsal rebuilds into the same isolated Hetzner project after
+    simulated project loss, leaving these named resources behind causes
+    `uniqueness_error` during `recovery_deploy`.
+    """
+    state = json.loads(raw_cluster_state)
+    headers = {"Authorization": f"Bearer {hcloud_token}"}
+    deleted: list[str] = []
+
+    for tf_type, endpoint, item_key in HETZNER_CLUSTER_SIDECARS:
+        for res in state.get("resources", []):
+            if res.get("mode") != "managed" or res.get("type") != tf_type:
+                continue
+            for inst in res.get("instances", []):
+                attrs = inst.get("attributes") or {}
+                rid_raw = str(attrs.get("id") or "")
+                name = str(attrs.get("name") or "")
+                if not rid_raw.isdecimal():
+                    continue
+                if name != expected_name and not name.startswith(expected_name + "-"):
+                    raise RehearsalError(
+                        f"Refusing {tf_type} cleanup: name '{name}' does not match '{expected_name}'."
+                    )
+                rid = int(rid_raw)
+                status, payload = http_json(
+                    "GET", f"{HETZNER_API}/{endpoint}/{rid}",
+                    headers=headers, allow_statuses=(404,), redact=(hcloud_token,),
+                )
+                if status == 404:
+                    continue
+                item = (payload or {}).get(item_key) or {}
+                if item.get("id") != rid or item.get("name") != name:
+                    raise RehearsalError(
+                        f"Hetzner {tf_type} verification mismatch for ID {rid}: "
+                        f"got id={item.get('id')!r}, name={item.get('name')!r}."
+                    )
+                http_json(
+                    "DELETE", f"{HETZNER_API}/{endpoint}/{rid}",
+                    headers=headers, allow_statuses=(404,), redact=(hcloud_token,),
+                )
+                deleted.append(f"{endpoint}/{name}")
+                print(f"Deleted dead cluster Hetzner {item_key} '{name}' (id={rid}).", flush=True)
+
+    _, vol_data = http_json("GET", f"{HETZNER_API}/volumes", headers=headers, redact=(hcloud_token,))
+    for vol in (vol_data or {}).get("volumes", []):
+        if vol.get("server") is not None:
+            continue
+        labels = vol.get("labels") or {}
+        vname = str(vol.get("name") or "")
+        vid = vol.get("id")
+        if vid and (labels.get("csi.hetzner.cloud/managed") == "true" or vname.startswith("pvc-")):
+            http_json(
+                "DELETE", f"{HETZNER_API}/volumes/{vid}",
+                headers=headers, allow_statuses=(404,), redact=(hcloud_token,),
+            )
+            deleted.append(f"volumes/{vname}")
+            print(f"Deleted orphaned Hetzner CSI volume '{vname}' (id={vid}).", flush=True)
+    return deleted
 
 
 def wait_for_api_unreachable(kubeconfig_yaml: str, *, timeout_s: int = 180, interval_s: int = 5) -> str:
@@ -795,7 +865,7 @@ class RehearsalRunner:
             pocket_host = str(self.test_profile["pocketHost"])
             ts_host = f"{self.test_profile['tailscale']['serviceHost']}.{self.test_profile['tailscaleMagicDnsDomain']}"
             waited += self._pause_for_operator([
-                f"1. Open https://{pocket_host}/setup from an allowlisted operator IP.",
+                f"1. Open https://{pocket_host}/signup/setup from an allowlisted operator IP.",
                 "2. Create the rehearsal administrator account and enroll a test passkey.",
             ])
             run_cmd(
@@ -836,6 +906,7 @@ class RehearsalRunner:
             delete_verified_server(info, token)
             reason = wait_for_api_unreachable(info["kubeconfig"])
             print(f"Confirmed rehearsal Kubernetes API unreachable ({reason}).", flush=True)
+            delete_verified_cluster_sidecars(raw_cluster, str(self.test_profile["clusterName"]), token)
             self.state["deleted_server"] = {k: info[k] for k in ("id", "name", "ipv4", "ipv6", "location")}
             self.state["t0_utc"] = format_utc(utc_now())
             print(f"RECOVERY CLOCK STARTED (T0 = {self.state['t0_utc']})", flush=True)

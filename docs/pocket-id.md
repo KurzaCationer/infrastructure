@@ -9,7 +9,7 @@ Use a private terminal at the deployed revision. Set [KUBECONFIG](access.md#kube
 The first visitor can claim the administrator account. Use a dedicated operator IP. Everyone sharing it can reach setup. [Deploy](../.github/workflows/deploy.yml) restricts the [login hostname](../argocd/charts/pocket-id/pocket-host.txt) before bootstrap and checks that the runner gets HTTP 403 on setup and discovery.
 
 1. Confirm the claim is bound, the rollout is healthy and access is restricted. Keep the Cloudflare rule first and check for bypass rules.
-2. **Choose one path.** For a new database, open [setup](https://auth.kurza.nl/setup) from an allowed address and create the administrator. To preserve existing users, [restore first](#restore-to-a-cluster) and verify their sign-in. Do not initialize a second identity or release an empty database.
+2. **Choose one path.** For a new database, open [setup](https://auth.kurza.nl/signup/setup) from an allowed address and create the administrator. To preserve existing users, [restore first](#restore-to-a-cluster) and verify their sign-in. Do not initialize a second identity or release an empty database.
 3. Confirm control of the administrator account. Run the release command below and type `release` for the verified claim. The workflow opens public access **before** it provisions SSO.
 
 ```bash

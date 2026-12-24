@@ -23,10 +23,15 @@ If the Hetzner project disappears, the operator must be able to rebuild services
 | --- | --- |
 | Lose at most 24 hours of account changes | [Nightly backups](../.github/workflows/backup-pocket-id.yml) encrypt `/app/data` to the offline `age` public key after SQLite and state checks and upload to a separate versioned S3 bucket. A [freshness check](../.github/workflows/check-pocket-id-backup.yml) alerts if the newest archive exceeds 26 hours. Keep running a manual offline decryption check before planned maintenance. |
 | Recover hosted application data | The tools cover Pocket ID today. Add storage and recovery support when an application needs it. |
-| Recover without the old cluster | The [guarded state reset](../.github/workflows/disaster-recovery-reset.yml) and [sudden project loss runbook](operations.md#sudden-project-loss-full-rebuild) implement the **Full rebuild** path (archiving state, checking live API refusal and reconciling `02-bootstrap`/`03-identity` on restore). The isolated [Recovery test workflow](../.github/workflows/recovery-test.yml) is implemented; a live sudden-loss **Recovery rehearsal** remains pending ([issue #49](https://github.com/KurzaCationer/infrastructure/issues/49)). |
+| Recover without the old cluster | The [guarded state reset](../.github/workflows/disaster-recovery-reset.yml) and [sudden project loss runbook](operations.md#sudden-project-loss-full-rebuild) implement the **Full rebuild** path (archiving state, checking live API refusal and reconciling `02-bootstrap`/`03-identity` on restore). The first live sudden-loss **Recovery rehearsal** passed in `nbg1` (`20261223T215506Z-f0f7ec`; see [issue #49](https://github.com/KurzaCationer/infrastructure/issues/49)). |
 
 ## How to measure recovery
 
 Rehearsals are optional. Start risky experiments and recovery rehearsals manually in a temporary, isolated installation while production continues serving users. Defer a live test if credentials cannot be isolated. Use the [Recovery test workflow](../.github/workflows/recovery-test.yml) and [rehearsal runbook](operations.md#recovery-rehearsal-sudden-loss).
 
 **Test sudden loss first.** Preserve the test installation’s external accounts and state. Measure elapsed time from discovery until users can sign in and the restored applications serve their data. Use that result to set a recovery time target. A clean rebuild is a separate manual test.
+
+- **RTO target**: **1 hour** (covers automated rebuild, restore, verification, operator browser checks, and operational margin).
+- **Latest sudden-loss Recovery rehearsal** (`20261223T215506Z-f0f7ec`, `f618a99`, location `nbg1`, [issue #49](https://github.com/KurzaCationer/infrastructure/issues/49)):
+  - Uninterrupted automated recovery phases sum: **`18m 47s`** (`reset_dead_cluster` `1m 0s` + `recovery_deploy` `11m 25s` + `restore_data` `3m 1s` + `enroll-release` `1m 33s` + `post_recovery_verify_and_backup` `1m 48s`).
+  - First-run wall-clock `T0`→`T1`: `1h 11m 48s` (`32m 26s` non-prompt time, `39m 22s` operator wait, including mid-run debugging pauses).
