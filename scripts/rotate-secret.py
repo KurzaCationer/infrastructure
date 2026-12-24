@@ -6,21 +6,21 @@ Pocket ID database encryption key. Run with no arguments to list all targets.
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timedelta, timezone
 import getpass
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
 import time
+import webbrowser
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, NamedTuple
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
-import webbrowser
 
 EXPECTED_ACCOUNT = "154009488279"
 DEFAULT_REGION = "eu-central-1"
@@ -226,7 +226,7 @@ def print_targets() -> None:
 
 
 def utc_timestamp() -> str:
-    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
 
 
 def managed_name(target: str, stamp: str | None = None) -> str:
@@ -649,7 +649,7 @@ def rotate_cloudflare_target(
     if ttl_days is not None:
         if ttl_days < 1:
             sys.exit("--ttl-days must be a positive integer.")
-        expires_at = datetime.now(timezone.utc) + timedelta(days=ttl_days)
+        expires_at = datetime.now(UTC) + timedelta(days=ttl_days)
         payload["expires_on"] = expires_at.strftime("%Y-%m-%dT%H:%M:%SZ")
 
     _, created = cf_request("POST", f"/accounts/{account_id}/tokens", bootstrap_token, body=payload)

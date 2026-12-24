@@ -23,15 +23,37 @@ import tarfile
 import tempfile
 from pathlib import Path
 from typing import Any
+
 from pocket import (
-    MaintenanceError as BackupError, DEFAULT_REPOSITORY, maintenance,
-    ARGOCD_NAMESPACE, ARGOCD_OIDC_SECRET_NAME, EXTERNAL_SECRET_NAME,
-    DEFAULT_HELPER_IMAGE, DEFAULT_REQUEST_TIMEOUT, DEFAULT_ROLLOUT_TIMEOUT,
-    DEPLOYMENT, FORMAT_VERSION, K8S_SECRET_NAME, NAMESPACE, PVC_NAME, SQLITE_HEADER as SQLITE_HEADER,
-    Kubectl, banner, check_identity_state, helper_pod_manifest, inspect_sqlite_databases,
-    quiesce_pocket_id, require_tools, resolve_kubeconfig, safe_extract_tar,
-    set_restrictive_permissions, sha256_bytes, sha256_file, state_managed_map,
+    ARGOCD_NAMESPACE,
+    ARGOCD_OIDC_SECRET_NAME,
+    DEFAULT_HELPER_IMAGE,
+    DEFAULT_REPOSITORY,
+    DEFAULT_REQUEST_TIMEOUT,
+    DEFAULT_ROLLOUT_TIMEOUT,
+    DEPLOYMENT,
+    EXTERNAL_SECRET_NAME,
+    FORMAT_VERSION,
+    K8S_SECRET_NAME,
+    NAMESPACE,
+    PVC_NAME,
+    Kubectl,
+    banner,
+    check_identity_state,
+    helper_pod_manifest,
+    inspect_sqlite_databases,
+    maintenance,
+    quiesce_pocket_id,
+    require_tools,
+    resolve_kubeconfig,
+    safe_extract_tar,
+    set_restrictive_permissions,
+    sha256_bytes,
+    sha256_file,
+    state_managed_map,
 )
+from pocket import SQLITE_HEADER as SQLITE_HEADER
+from pocket import MaintenanceError as BackupError
 
 AGE_RECIPIENT = re.compile(r"^age1[0-9a-z]+$")
 AGE_HEADER = b"age-encryption.org/v1\n"
@@ -349,7 +371,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     repo_root = Path(__file__).resolve().parents[1]
-    now = dt.datetime.now(dt.timezone.utc)
+    now = dt.datetime.now(dt.UTC)
     timestamp_slug = now.strftime("%Y%m%dT%H%M%SZ")
     created_at_utc = now.strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -362,7 +384,10 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Using kubeconfig: {kubeconfig}", flush=True)
     print(f"Target backup file: {output_path}", flush=True)
 
-    uid = k.json("-n", NAMESPACE, "get", "pvc", PVC_NAME)["metadata"]["uid"]
+    pvc = k.json("-n", NAMESPACE, "get", "pvc", PVC_NAME)
+    if not pvc:
+        raise BackupError(f"PersistentVolumeClaim {NAMESPACE}/{PVC_NAME} not found.")
+    uid = pvc["metadata"]["uid"]
     if args.no_maintenance_pause:
         return backup(args, k, output_path, created_at_utc, uid)
     with maintenance(args.repository, uid, profile=args.profile, ref=args.ref):
@@ -483,7 +508,7 @@ if __name__ == "__main__":
         raise SystemExit(main())
     except BackupError as exc:
         print(f"\nERROR: {exc}", file=sys.stderr)
-        raise SystemExit(1)
+        raise SystemExit(1) from None
     except KeyboardInterrupt:
         print("\nAborted by user.", file=sys.stderr)
-        raise SystemExit(130)
+        raise SystemExit(130) from None

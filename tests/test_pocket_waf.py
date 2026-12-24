@@ -1,5 +1,6 @@
 import os
 import unittest
+from typing import Any
 from unittest.mock import patch
 
 import pocket_waf as waf
@@ -10,15 +11,17 @@ class EnrollmentWorkflow(unittest.TestCase):
         self.ip = "1.1.1.1"
         self.enterContext(patch.dict(os.environ, POCKET_OPERATOR_IP=self.ip,
                                      CLAIM_UID="one", GITHUB_RUN_ATTEMPT="1"))
-        self.claim = {"metadata": {"uid": "one", "resourceVersion": "23"},
-                      "status": {"phase": "Bound"}}
+        self.claim: dict[str, Any] = {
+            "metadata": {"uid": "one", "resourceVersion": "23"},
+            "status": {"phase": "Bound"},
+        }
         self.rule = {**waf.rule(self.ip, True), "id": "managed"}
         self.rules = {"id": "zone", "rules": [self.rule, {"ref": "unrelated"}]}
         self.zone = {"name": "kurza.nl", "status": "active", "id": "a" * 32}
         self.api = self.enterContext(patch.object(waf, "api"))
         self.get = self.enterContext(patch.object(waf, "get_claim", return_value=self.claim))
         self.record = self.enterContext(patch.object(waf, "record"))
-        self.enterContext(patch.object(waf.subprocess, "run"))
+        self.run_mock = self.enterContext(patch.object(waf.subprocess, "run"))
 
     def test_pause_validates_pvc_without_cloudflare(self):
         waf.run("pause")
@@ -40,7 +43,7 @@ class EnrollmentWorkflow(unittest.TestCase):
                 [call.args for call in probe.call_args_list],
                 [("signup/setup", "403"), (".well-known/openid-configuration", "403")],
             )
-            calls = [call.args[0] for call in waf.subprocess.run.call_args_list]
+            calls = [call.args[0] for call in self.run_mock.call_args_list]
             self.assertTrue(any("healthcheck" in cmd for cmd in calls))
             self.assertTrue(any("rollout" in cmd for cmd in calls))
 
@@ -57,7 +60,7 @@ class EnrollmentWorkflow(unittest.TestCase):
                 [call.args for call in probe.call_args_list],
                 [("signup/setup", "403"), (".well-known/openid-configuration", "403")],
             )
-            self.assertFalse(any("healthcheck" in c.args[0] for c in waf.subprocess.run.call_args_list))
+            self.assertFalse(any("healthcheck" in c.args[0] for c in self.run_mock.call_args_list))
 
     def test_new_zone(self):
         self.get.return_value = None

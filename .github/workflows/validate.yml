@@ -122,6 +122,16 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - *checkout
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Lint and type-check Python
+        run: |
+          uvx ruff check .github/scripts scripts tests
+          uvx pyright
+      - name: Lint shell scripts
+        run: shellcheck images/build.sh terraform/layers/01-cluster/update-tailscale.sh terraform/layers/01-cluster/tests/update-tailscale.sh
+      - name: Lint GitHub Actions workflows
+        uses: raven-actions/actionlint@b2c081142d48083ced1b35912160cab58b91b816 # v2.3.0
       - name: Test workflows and recovery
         run: /usr/bin/python3 -m unittest discover -s tests
       - uses: ./.github/actions/terraform

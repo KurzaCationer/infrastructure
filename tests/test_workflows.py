@@ -1,10 +1,11 @@
 """Check the workflow wiring that unit tests of the individual scripts cannot see."""
-from pathlib import Path
 import re
 import unittest
+from pathlib import Path
 
 import yaml
 
+import environment_profile
 
 GITHUB = Path(__file__).resolve().parents[1] / ".github"
 
@@ -71,9 +72,18 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(jobs[name]["env"]["LAYER"], f"{index:02d}-{name}")
             self.assertEqual(jobs[name]["steps"], jobs["foundation"]["steps"])
         steps = jobs["manifests"]["steps"]
-        self.assertIn("unittest discover", steps[1]["run"])
-        self.assertNotIn("if", steps[1])
-        for step in steps[2:]:
+        unittest_idx = next(i for i, step in enumerate(steps) if "unittest discover" in step.get("run", ""))
+        for step in steps[: unittest_idx + 1]:
+            self.assertNotIn("if", step)
+        manifest_commands = "\n".join(step.get("run", "") for step in steps[: unittest_idx + 1])
+        manifest_uses = [step.get("uses", "") for step in steps[: unittest_idx + 1]]
+        self.assertIn("ruff check", manifest_commands)
+        self.assertIn("pyright", manifest_commands)
+        self.assertIn("shellcheck", manifest_commands)
+        self.assertTrue(any(u.startswith("astral-sh/setup-uv@") for u in manifest_uses))
+        self.assertTrue(any(u.startswith("raven-actions/actionlint@") for u in manifest_uses))
+        self.assertTrue(steps[unittest_idx + 1:])
+        for step in steps[unittest_idx + 1:]:
             self.assertEqual(step["if"], "needs.changes.outputs.render != 'false'")
         ci_required = jobs["ci-required"]
         self.assertEqual(ci_required["name"], "CI Required")
@@ -255,3 +265,85 @@ class WorkflowTests(unittest.TestCase):
             text = file.read_text(encoding="utf-8")
             for ref in forbidden:
                 self.assertNotIn(ref, text, f"{file} should load static values from environments/<profile>.json")
+
+    def test_environment_profile_github_env_runs_before_consuming_steps(self):
+        exported_vars = set(environment_profile.format_github_env(environment_profile.load_profile("production"))) | set(
+            environment_profile.format_github_env(
+                environment_profile.load_profile("recovery-test"),
+                revision="a" * 40,
+            )
+        )
+        var_pattern = re.compile(
+            r"(?:\$\{?(" + "|".join(re.escape(v) for v in sorted(exported_vars)) + r")\b"
+            r"|env\.(" + "|".join(re.escape(v) for v in sorted(exported_vars)) + r")\b)"
+        )
+        consumer_actions = ("./.github/actions/aws", "./.github/actions/prepare", "./.github/actions/pocket")
+        consumer_scripts = (
+            "dr_reset.py",
+            "lifecycle.py",
+            "check_backup.py",
+            "pocket_waf.py",
+            "terraform_apply.py",
+            "cleanup_bootstrap.py",
+            "tailscale_enrollment.py",
+            "backup-pocket-id.py",
+        )
+
+        checked_jobs = 0
+        for file in sorted((GITHUB / "workflows").glob("*.yml")):
+            data = yaml.load(file.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+            for job_name, job in (data.get("jobs") or {}).items():
+                steps = job.get("steps") or []
+                env_indices = [
+                    idx
+                    for idx, step in enumerate(steps)
+                    if "environment_profile.py github-env" in step.get("run", "")
+                ]
+                if not env_indices:
+                    continue
+                checked_jobs += 1
+                self.assertEqual(
+                    len(env_indices),
+                    1,
+                    f"{file.name}:{job_name} should load environment_profile.py github-env in a single step",
+                )
+                env_idx = env_indices[0]
+                env_step = steps[env_idx]
+                env_run = env_step.get("run", "")
+                non_empty_lines = [line.strip() for line in env_run.splitlines() if line.strip() and not line.strip().startswith("#")]
+                self.assertEqual(
+                    len(non_empty_lines),
+                    1,
+                    f"{file.name}:{job_name} step {env_idx} must not run additional commands after GITHUB_ENV export in the same step",
+                )
+                self.assertIsNone(
+                    var_pattern.search(env_run),
+                    f"{file.name}:{job_name} step {env_idx} cannot consume GITHUB_ENV variables in the same step",
+                )
+                for script in consumer_scripts:
+                    self.assertNotIn(
+                        script,
+                        env_run,
+                        f"{file.name}:{job_name} step {env_idx} cannot invoke {script} in the same step as github-env",
+                    )
+
+                for earlier_idx, earlier in enumerate(steps[:env_idx]):
+                    earlier_run = earlier.get("run", "")
+                    earlier_uses = earlier.get("uses", "")
+                    earlier_text = yaml.safe_dump(earlier)
+                    self.assertIsNone(
+                        var_pattern.search(earlier_text),
+                        f"{file.name}:{job_name} step {earlier_idx} consumes GITHUB_ENV variable before step {env_idx}",
+                    )
+                    self.assertNotIn(
+                        earlier_uses,
+                        consumer_actions,
+                        f"{file.name}:{job_name} step {earlier_idx} ({earlier_uses}) runs before github-env step {env_idx}",
+                    )
+                    for script in consumer_scripts:
+                        self.assertNotIn(
+                            script,
+                            earlier_run,
+                            f"{file.name}:{job_name} step {earlier_idx} runs {script} before github-env step {env_idx}",
+                        )
+        self.assertGreaterEqual(checked_jobs, 6, "Expected to inspect workflows using environment_profile.py github-env")

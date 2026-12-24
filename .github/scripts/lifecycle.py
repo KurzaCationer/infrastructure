@@ -1,12 +1,12 @@
 """Read and update the live S3 switch under the shared Actions concurrency lock."""
-from datetime import datetime
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
+from datetime import datetime
+from pathlib import Path
 
 KEY = "cluster/deployment-status"
 STATES = {"disabled", "installing", "enabled", "destroying"}

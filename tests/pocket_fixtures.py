@@ -23,6 +23,7 @@ import pocket  # noqa: E402
 
 def load_script(name, filename):
     spec = importlib.util.spec_from_file_location(name, SCRIPTS_DIR / filename)
+    assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -115,10 +116,11 @@ def fake_age(*, fail_first=0):
     return run
 
 
-class FakeKubectl:
+class FakeKubectl(pocket.Kubectl):
     """Records every kubectl call in order; list responses are consumed one call at a time."""
 
     def __init__(self, responses=None):
+        super().__init__(Path("fake"))
         self.events = []
         self.responses = {k: list(v) if isinstance(v, list) else v for k, v in (responses or {}).items()}
 

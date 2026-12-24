@@ -105,16 +105,12 @@ class HetznerAvailabilityTests(unittest.TestCase):
                 ha.check_availability()
 
         bad_resp = io.BytesIO(b"not-json")
-        bad_resp.__enter__ = lambda self: self
-        bad_resp.__exit__ = lambda *args: False
         with patch.object(ha, "urlopen", return_value=bad_resp):
             with self.assertRaisesRegex(ha.AvailabilityError, "Invalid JSON"):
                 ha.check_availability()
 
         good_bytes = json.dumps(make_radar_payload(nbg1_has_cax21=True)).encode("utf-8")
         good_resp = io.BytesIO(good_bytes)
-        good_resp.__enter__ = lambda self: self
-        good_resp.__exit__ = lambda *args: False
         with patch.object(ha, "urlopen", return_value=good_resp):
             report = ha.check_availability()
         self.assertEqual(report.available_locations, ("nbg1",))

@@ -3,10 +3,10 @@
 import argparse
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 ROOT_APPLICATION = "infrastructure"
 ARGOCD_NAMESPACE = "argocd"
@@ -25,6 +25,17 @@ ESO_VALIDATING_WEBHOOKS = (
     "externalsecret-validate",
     "secretstore-validate",
 )
+
+# Argo CD Applications in argocd/root/templates/*.yaml that intentionally omit
+# resources-finalizer.argocd.argoproj.io because ordered teardown is handled by
+# this script and 02-bootstrap rather than Argo CD cascade deletion.
+NON_FINALIZED_APPLICATIONS = frozenset({
+    "argocd",
+    "external-secrets",
+    "external-secrets-store",
+    "pocket-id",
+    "tailscale-operator",
+})
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CLUSTER_DIR = REPO_ROOT / "terraform" / "layers" / "01-cluster"
@@ -65,8 +76,7 @@ def crd_exists(kubeconfig, crd_name):
     result = subprocess.run(
         ["kubectl", f"--kubeconfig={kubeconfig}", "--request-timeout=30s",
          "get", "crd", crd_name, "--ignore-not-found=true", "-o", "name"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
         text=True,
         check=False,
     )
@@ -81,8 +91,7 @@ def eso_available(kubeconfig):
             ["kubectl", f"--kubeconfig={kubeconfig}", "--request-timeout=30s",
              "get", "deployment", deployment, f"--namespace={ESO_NAMESPACE}",
              "--ignore-not-found=true", "-o", "jsonpath={.status.availableReplicas}"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             text=True,
             check=False,
         )
@@ -109,8 +118,7 @@ def clear_orphaned_eso_finalizers(kubeconfig):
     result = subprocess.run(
         ["kubectl", f"--kubeconfig={kubeconfig}", "--request-timeout=30s",
          "get", ESO_CRD, "--all-namespaces", "-o", "json"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
         text=True,
         check=False,
     )

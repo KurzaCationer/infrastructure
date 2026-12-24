@@ -4,6 +4,7 @@ set -euo pipefail
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 # Substitute temporary binaries and a simulated running executable.
+# shellcheck disable=SC2016
 sed -e 's|/usr/local/bin/tailscale|"$root/cli"|' \
     -e 's|/usr/local/sbin/tailscaled|"$root/daemon"|' \
     -e 's|/proc/$pid/exe|$root/running|' \
@@ -22,7 +23,7 @@ tar -czf fixture.tgz "$base"
 uname() { echo x86_64; }
 curl() {
   if [[ "$*" == *.sha256 ]]; then
-    if [[ "$scenario" == corrupt ]]; then echo invalid; else sha256sum "$root/fixture.tgz" | cut -d' ' -f1; fi
+    if [[ "${scenario:-}" == corrupt ]]; then echo invalid; else sha256sum "$root/fixture.tgz" | cut -d' ' -f1; fi
   else
     cp "$root/fixture.tgz" release.tgz
   fi
@@ -32,7 +33,7 @@ systemctl() {
   "$root/daemon" >> "$root/restarts"
   ln -f "$root/daemon" "$root/running"
 }
-timeout() { [[ "$scenario" != unhealthy ]]; }
+timeout() { [[ "${scenario:-}" != unhealthy ]]; }
 sleep() { :; }
 export -f uname curl systemctl timeout sleep
 

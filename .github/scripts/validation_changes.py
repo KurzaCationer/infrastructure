@@ -2,7 +2,6 @@
 import os
 import subprocess
 
-
 ALL = {"foundation", "cluster", "bootstrap", "identity", "manifests", "render"}
 
 
@@ -36,8 +35,10 @@ def checks_for(path):
         return ALL
     if path.startswith(".github/actions/terraform/"):
         return ALL
+    if path in {"pyproject.toml", ".github/actionlint.yaml"}:
+        return {"manifests"}
     if path.startswith(("tests/", "scripts/", ".github/scripts/", ".github/workflows/", ".github/actions/")):
-        return {"manifests"}  # Python tests only
+        return {"manifests"}  # Python, shell, and workflow lint/tests only
     return ALL
 
 

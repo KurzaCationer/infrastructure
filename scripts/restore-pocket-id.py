@@ -14,7 +14,6 @@ import argparse
 import base64
 import contextlib
 import datetime as dt
-import getpass
 import json
 import os
 import secrets
@@ -30,17 +29,39 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from pocket import APPROVAL_ANNOTATION as APPROVAL_ANNOTATION
 from pocket import (
-    APPROVAL_ANNOTATION, approval_annotation, approved,
-    MaintenanceError as RestoreError, DEFAULT_REPOSITORY, dispatch_and_watch_enrollment,
-    load_local_profile, maintenance, tf_data_dir,
+    DEFAULT_HELPER_IMAGE,
+    DEFAULT_REPOSITORY,
+    DEFAULT_REQUEST_TIMEOUT,
+    DEFAULT_ROLLOUT_TIMEOUT,
+    DEPLOYMENT,
     EXTERNAL_SECRET_NAME,
-    DEFAULT_HELPER_IMAGE, DEFAULT_REQUEST_TIMEOUT, DEFAULT_ROLLOUT_TIMEOUT,
-    DEPLOYMENT, FORMAT_VERSION, K8S_SECRET_NAME, NAMESPACE, PVC_NAME,
-    Kubectl, banner, check_identity_state, helper_pod_manifest, inspect_sqlite_databases,
-    quiesce_pocket_id, require_tools, resolve_kubeconfig, safe_extract_tar,
-    set_restrictive_permissions, sha256_bytes, sha256_file, state_managed_map,
+    FORMAT_VERSION,
+    K8S_SECRET_NAME,
+    NAMESPACE,
+    PVC_NAME,
+    Kubectl,
+    approval_annotation,
+    approved,
+    banner,
+    check_identity_state,
+    dispatch_and_watch_enrollment,
+    helper_pod_manifest,
+    inspect_sqlite_databases,
+    load_local_profile,
+    maintenance,
+    quiesce_pocket_id,
+    require_tools,
+    resolve_kubeconfig,
+    safe_extract_tar,
+    set_restrictive_permissions,
+    sha256_bytes,
+    sha256_file,
+    state_managed_map,
+    tf_data_dir,
 )
+from pocket import MaintenanceError as RestoreError
 
 SERVICE = "pocket-id"
 SERVICE_PORT = 1411
@@ -495,8 +516,7 @@ def stage_data_volume(k: Kubectl, data_tar_gz: Path, helper_image: str, digest: 
                 [*k.base_cmd(), "-n", NAMESPACE, "exec", "-i", pod_name, "--",
                  "sh", "-c", STAGE_DATA, "stage", digest],
                 stdin=in_file,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                capture_output=True,
                 check=False,
             )
         if proc.returncode != 0:
@@ -857,7 +877,7 @@ def read_state(layer: str, *, profile: str = "production", init_backend: bool = 
         ["terraform", f"-chdir={layer_dir}", "state", "pull"],
         capture_output=True, timeout=60, check=False, env=env,
     )
-    check(result.returncode == 0 and result.stdout.strip(), layer + " state readable")
+    check(result.returncode == 0 and bool(result.stdout.strip()), layer + " state readable")
     return state_managed_map(result.stdout)
 
 
@@ -889,7 +909,7 @@ def verify_only(archive: Path, identity_file: Path | None = None, *, profile: st
             raise RestoreError("Could not verify the expected bootstrap and identity state records.") from exc
     check(not folder.exists() and digest == sha256_file(archive),
           "Temporary data removed and encrypted archive unchanged")
-    now = dt.datetime.now(dt.timezone.utc)
+    now = dt.datetime.now(dt.UTC)
     receipt = archive.with_name(archive.name + "." + now.strftime("%Y%m%dT%H%M%SZ") + ".verified.json")
     with os.fdopen(os.open(receipt, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w", encoding="utf-8") as f:
         json.dump({"archive": archive.name, "sha256": digest, "created_utc": manifest["created_at_utc"],
@@ -899,19 +919,21 @@ def verify_only(archive: Path, identity_file: Path | None = None, *, profile: st
     print("LOCAL RESTORE VERIFIED - private receipt saved beside archive")
 
 
-def check_claim(pvc: dict[str, Any] | None, expected_uid: str) -> None:
-    meta = (pvc or {}).get("metadata", {})
+def check_claim(pvc: dict[str, Any] | None, expected_uid: str) -> dict[str, Any]:
+    if not pvc:
+        raise RestoreError("Pocket ID claim missing, replaced or being deleted. Stopping.")
+    meta = pvc.get("metadata", {})
     if not expected_uid or meta.get("uid") != expected_uid or meta.get("deletionTimestamp"):
         raise RestoreError("Pocket ID claim missing, replaced or being deleted. Stopping.")
     if pvc.get("status", {}).get("phase") != "Bound":
         raise RestoreError("Pocket ID claim must be bound.")
+    return pvc
 
 
 def restrict_access(k: Kubectl, repo: str, uid: str, owner: str = "", *, profile: str = "production", ref: str = "main") -> None:
     # The workflow verifies the Cloudflare rule and tests both URLs from the runner.
     dispatch_and_watch_enrollment(repo, action="restrict", claim_uid=uid, maintenance_run=owner, profile=profile, ref=ref)
-    claim = k.json("-n", NAMESPACE, "get", "pvc", PVC_NAME)
-    check_claim(claim, uid)
+    claim = check_claim(k.json("-n", NAMESPACE, "get", "pvc", PVC_NAME), uid)
     if (claim["metadata"].get("annotations") or {}).get(approval_annotation(profile)):
         raise RestoreError("PVC approval still present after restrict workflow.")
 
@@ -919,8 +941,7 @@ def restrict_access(k: Kubectl, repo: str, uid: str, owner: str = "", *, profile
 def publish(k: Kubectl, repo: str, uid: str, action: str = "release", owner: str = "", *, profile: str = "production", ref: str = "main") -> None:
     check_claim(k.json("-n", NAMESPACE, "get", "pvc", PVC_NAME), uid)
     dispatch_and_watch_enrollment(repo, action=action, claim_uid=uid, maintenance_run=owner, profile=profile, ref=ref)
-    claim = k.json("-n", NAMESPACE, "get", "pvc", PVC_NAME)
-    check_claim(claim, uid)
+    claim = check_claim(k.json("-n", NAMESPACE, "get", "pvc", PVC_NAME), uid)
     if not approved(claim, annotation=approval_annotation(profile)):
         raise RestoreError("Workflow finished without approving the selected claim.")
 
@@ -1174,7 +1195,7 @@ if __name__ == "__main__":
         raise SystemExit(main())
     except RestoreError as exc:
         print(f"\nERROR: {exc}", file=sys.stderr)
-        raise SystemExit(1)
+        raise SystemExit(1) from None
     except KeyboardInterrupt:
         print("\nAborted by user.", file=sys.stderr)
-        raise SystemExit(130)
+        raise SystemExit(130) from None

@@ -1,10 +1,10 @@
 """Check that the newest encrypted Pocket ID backup in S3 meets the 24h RPO window."""
 
-from datetime import datetime, timedelta, timezone
 import json
 import os
 import subprocess
 import sys
+from datetime import UTC, datetime, timedelta
 
 import lifecycle
 
@@ -25,7 +25,7 @@ def latest_backup(contents):
 
 
 def check_freshness(contents, now=None, *, max_age_hours=MAX_AGE_HOURS, min_size_bytes=MIN_SIZE_BYTES):
-    current = now or datetime.now(timezone.utc)
+    current = now or datetime.now(UTC)
     newest = latest_backup(contents)
     if newest is None:
         sys.exit(f"No Pocket ID backup objects found under s3://{os.environ['BACKUP_BUCKET']}/{PREFIX}")

@@ -1,11 +1,23 @@
 # Validate a change
 
-Run from the repository root with a clean Linux checkout, Bash, Python 3.12+, PyYAML, Terraform and Helm. Terraform supports 1.16.6 through 1.x. Match the [CI pin](../.github/actions/terraform/action.yml) when reproducing a failure. No cloud credentials are needed. Image and chart checks download dependencies.
+Run the single cross-platform local check entrypoint from the repository root (works on Linux and Windows PowerShell, running `unittest` plus `ruff`, `pyright`, `shellcheck`, and `actionlint` when installed):
+
+```bash
+python scripts/check.py
+# Include Terraform fmt/init/validate/test and manifest rendering:
+python scripts/check.py --terraform --manifests
+```
+
+For full parity with Linux CI (Bash, Python 3.12+, PyYAML, Terraform and Helm; Terraform supports 1.16.6 through 1.x — match the [CI pin](../.github/actions/terraform/action.yml) when reproducing a failure). No cloud credentials are needed. Image and chart checks download dependencies.
 
 ```bash
 set -e
 export PYTHONPATH=.github/scripts
 python3 -m unittest discover -s tests
+ruff check .github/scripts scripts tests
+pyright
+shellcheck images/build.sh terraform/layers/01-cluster/update-tailscale.sh terraform/layers/01-cluster/tests/update-tailscale.sh
+actionlint
 terraform fmt -check -recursive terraform
 for layer in terraform/layers/*; do
   terraform -chdir="$layer" init -backend=false -input=false -lockfile=readonly
@@ -17,7 +29,7 @@ bash terraform/layers/01-cluster/tests/update-tailscale.sh
 python3 tests/check_manifests.py
 ```
 
-PowerShell users can run the Python suite with `$env:PYTHONPATH = '.github/scripts'` followed by `python -m unittest discover -s tests`. Keep LF endings for the image bundle. When invoking `gh` from Windows PowerShell, pass markdown containing backticks via `--body-file` (PowerShell treats backticks as escape characters), and run multi-statement Python snippets from script files rather than multiline `python -c`.
+PowerShell users can run `python scripts/check.py` directly (it resolves PyYAML via `uv` automatically when absent from the active Python), or run the Python suite manually with `$env:PYTHONPATH = '.github/scripts'` followed by `python -m unittest discover -s tests`. Keep LF endings for the image bundle. When invoking `gh` from Windows PowerShell, pass markdown containing backticks via `--body-file` (PowerShell treats backticks as escape characters), and run multi-statement Python snippets from script files rather than multiline `python -c`.
 
 The full [Validate](../.github/workflows/validate.yml) suite checks four Terraform roots and the manifests. The image check verifies the module’s bundle against an independent digest without running Packer. Passing checks do not prove live access, upgrades or [disaster recovery](platform.md#how-to-measure-recovery).
 
@@ -35,7 +47,7 @@ On PRs that pass the stack gate, the [change selector](../.github/scripts/valida
 | Image bundle | Cluster checks, including image verification and the upgrade simulation |
 | Environment profiles | Cluster, bootstrap, identity and manifests |
 | Argo CD | Manifests. Shared Argo CD values and the Pocket ID hostname also select bootstrap. |
-| Scripts, workflows or tests | Python tests in `manifests`. Changes to rendering inputs also run Terraform and Helm. |
+| Scripts, workflows, `pyproject.toml`, `.github/actionlint.yaml` or tests | Python/shell/workflow lints and unit tests in `manifests`. Changes to rendering inputs also run Terraform and Helm. |
 | Shared validation logic (`validate.yml`, `_stack-ci-gate.yml`, `validation_changes.py`), unknown paths or an uncertain comparison | Full suite |
 
 Keep the selector and its tests up to date when adding cross-directory dependencies. Manual Validate runs and pushes to `main` run the full suite. Require only `CI Required` from GitHub Actions in the `main` ruleset.

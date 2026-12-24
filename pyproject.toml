@@ -1,0 +1,29 @@
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "B", "W", "UP", "I"]
+
+[tool.ruff.lint.isort]
+known-first-party = [
+    "check_backup",
+    "cleanup_bootstrap",
+    "dr_reset",
+    "environment_profile",
+    "hetzner_availability",
+    "lifecycle",
+    "pocket",
+    "pocket_fixtures",
+    "pocket_waf",
+    "tailscale_enrollment",
+    "terraform_apply",
+    "validation_changes",
+]
+
+[tool.pyright]
+pythonVersion = "3.12"
+typeCheckingMode = "standard"
+include = [".github/scripts", "scripts", "tests"]
+extraPaths = [".github/scripts", "scripts", "tests"]
+reportMissingModuleSource = "none"

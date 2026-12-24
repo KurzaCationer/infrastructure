@@ -3,10 +3,10 @@ import argparse
 import csv
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 from pocket import default_kubeconfig, load_local_profile, tf_data_dir
 

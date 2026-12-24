@@ -1,10 +1,10 @@
 """Unit tests for scripts/rotate-secret.py."""
-from importlib.util import module_from_spec, spec_from_file_location
 import io
 import json
-from pathlib import Path
 import subprocess
 import unittest
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
 from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "rotate-secret.py"

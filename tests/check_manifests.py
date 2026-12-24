@@ -9,9 +9,13 @@ from uuid import UUID
 
 import yaml
 
+import cleanup_bootstrap
 import pocket_waf
 
 BOOTSTRAP = Path("terraform/layers/02-bootstrap")
+GATEWAY_API_KUSTOMIZATION = Path("terraform/layers/01-cluster/gateway-api/kustomization.yaml.tpl")
+ARGOCD_ROOT_TEMPLATES = Path("argocd/root/templates")
+ARGOCD_RESOURCES_FINALIZER = "resources-finalizer.argocd.argoproj.io"
 # Independent expectations for the fresh_credentials fixture.
 ORGANIZATION = str(UUID(int=1))
 PUBLIC_IP = "192.0.2.10"
@@ -55,7 +59,7 @@ def iter_resources(module):
         yield from iter_resources(child)
 
 
-def bootstrap_state(run_name="fresh_credentials"):
+def bootstrap_state(run_name: str | None = "fresh_credentials"):
     # Keep verbose test state out of CI logs. Never read a live backend.
     fixture = Path("tests/credentials.tftest.hcl")
     result = subprocess.run(
@@ -103,6 +107,53 @@ def check_chart_layout():
             if other != chart_dir:
                 require(not other.is_relative_to(chart_dir),
                         f"Chart {other} must not be nested inside chart {chart_dir}")
+
+
+def check_gateway_api_kustomization(path: Path = GATEWAY_API_KUSTOMIZATION):
+    require(path.is_file(), f"Missing Gateway API kustomization template: {path}")
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    require(isinstance(data, dict) and data.get("kind") == "Kustomization",
+            f"{path} must define a Kustomization manifest")
+    resources = data.get("resources")
+    require(isinstance(resources, list) and any(isinstance(r, str) and r.endswith("/standard-install.yaml") for r in resources),
+            f"{path} must reference standard-install.yaml so all Gateway API standard-channel CRDs are installed")
+
+
+def check_root_application_finalizers(
+    templates_dir: Path = ARGOCD_ROOT_TEMPLATES,
+    allowlist: frozenset[str] = cleanup_bootstrap.NON_FINALIZED_APPLICATIONS,
+):
+    template_files = sorted(templates_dir.glob("*.yaml"))
+    require(bool(template_files), f"Expected Argo CD root templates under {templates_dir}")
+    omitted: set[str] = set()
+    seen_apps: set[str] = set()
+    for path in template_files:
+        header = path.read_text(encoding="utf-8").split("\nspec:", 1)[0]
+        cleaned_lines = [line for line in header.splitlines() if not line.lstrip().startswith("{{")]
+        doc = yaml.safe_load("\n".join(cleaned_lines))
+        if not isinstance(doc, dict) or doc.get("kind") != "Application":
+            continue
+        metadata = doc.get("metadata") or {}
+        name = metadata.get("name")
+        if not isinstance(name, str) or not name:
+            raise ValueError(f"{path} Application is missing metadata.name")
+        seen_apps.add(name)
+        finalizers = metadata.get("finalizers") or []
+        if ARGOCD_RESOURCES_FINALIZER not in finalizers:
+            omitted.add(name)
+
+    require(bool(seen_apps), f"No Argo CD Application templates found under {templates_dir}")
+    unexpected = sorted(omitted - allowlist)
+    stale = sorted(allowlist - omitted)
+    require(
+        not unexpected,
+        f"Argo CD Application(s) omitting {ARGOCD_RESOURCES_FINALIZER} must be handled in "
+        f"cleanup_bootstrap.NON_FINALIZED_APPLICATIONS: {unexpected}",
+    )
+    require(
+        not stale,
+        f"Stale entry in cleanup_bootstrap.NON_FINALIZED_APPLICATIONS (app now has finalizer or was removed): {stale}",
+    )
 
 
 def render_release(release):
@@ -577,6 +628,8 @@ def check_recovery_test(releases, outputs):
 
 def main():
     check_chart_layout()
+    check_gateway_api_kustomization()
+    check_root_application_finalizers()
     states = bootstrap_state(run_name=None)
     releases, outputs = states["fresh_credentials"]
     argo = render_release(releases["argocd"])
@@ -592,6 +645,13 @@ def main():
             "Bootstrap Argo CD must not emit the allow-all argocd-server NetworkPolicy")
     root = render_release(releases["argocd_root"])
     apps = children(root, "infrastructure")
+    for app in apps:
+        if app["kind"] == "Application" and ARGOCD_RESOURCES_FINALIZER not in app["metadata"].get("finalizers", []):
+            require(
+                app["metadata"]["name"] in cleanup_bootstrap.NON_FINALIZED_APPLICATIONS,
+                f"Rendered Application {app['metadata']['name']} omits {ARGOCD_RESOURCES_FINALIZER} "
+                "without an entry in cleanup_bootstrap.NON_FINALIZED_APPLICATIONS",
+            )
     require(not any(a["kind"] == "Application" and a["metadata"]["name"] == "cloudnative-pg" for a in apps),
             "CloudNativePG must not be installed before an application needs it")
     for name in ("tailscale-operator", "public-ingress", "pocket-id"):

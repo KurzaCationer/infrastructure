@@ -14,8 +14,8 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from pocket import APPROVAL_ANNOTATION as APPROVAL, approved
-
+from pocket import APPROVAL_ANNOTATION as APPROVAL
+from pocket import approved
 
 REF = "kurza_pocket_id_enrollment"
 PHASE = "http_request_firewall_custom"
