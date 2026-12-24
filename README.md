@@ -2,9 +2,6 @@
 
 This repository runs a personal Kubernetes platform for the owner and trusted collaborators. One Hetzner server hosts k3s, shared sign-in through Pocket ID and applications deployed with Argo CD. Maintenance or node loss can interrupt all services.
 
-> [!WARNING]
-> **Before merging the rework into `main`**, review the [cutover procedure](docs/operations.md#cutover). The previous installation watches `main` independently of Terraform. Both versions use the same state keys, production domains and tailnet service. Publishing this tree can affect the old cluster before anyone runs Deploy.
-
 ## Start with the task
 
 | I need to… | Read |

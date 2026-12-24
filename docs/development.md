@@ -17,7 +17,7 @@ bash terraform/layers/01-cluster/tests/update-tailscale.sh
 python3 tests/check_manifests.py
 ```
 
-PowerShell users can run the Python suite with `$env:PYTHONPATH = '.github/scripts'` followed by `python -m unittest discover -s tests`. Keep LF endings for the image bundle.
+PowerShell users can run the Python suite with `$env:PYTHONPATH = '.github/scripts'` followed by `python -m unittest discover -s tests`. Keep LF endings for the image bundle. When invoking `gh` from Windows PowerShell, pass markdown containing backticks via `--body-file` (PowerShell treats backticks as escape characters), and run multi-statement Python snippets from script files rather than multiline `python -c`.
 
 The full [Validate](../.github/workflows/validate.yml) suite checks four Terraform roots and the manifests. The image check verifies the module’s bundle against an independent digest without running Packer. Passing checks do not prove live access, upgrades or [disaster recovery](platform.md#how-to-measure-recovery).
 
@@ -39,6 +39,28 @@ On PRs that pass the stack gate, the [change selector](../.github/scripts/valida
 | Shared validation logic (`validate.yml`, `_stack-ci-gate.yml`, `validation_changes.py`), unknown paths or an uncertain comparison | Full suite |
 
 Keep the selector and its tests up to date when adding cross-directory dependencies. Manual Validate runs and pushes to `main` run the full suite. Require only `CI Required` from GitHub Actions in the `main` ruleset.
+
+### Using `gh stack`
+
+Use `gh stack` for dependent PRs. The gate reads GitHub's native `pr.stack` metadata; chaining PR base branches alone does not establish stack membership. Drafts follow the same gate rule as ready PRs, and missing stack metadata or API errors leave CI enabled.
+
+- Inspect the stack with `gh stack view --json`.
+- Start with `gh stack init`, commit the first layer, then run `gh stack add` before committing each additional layer. Submit with `gh stack submit --auto`.
+- After changing a lower layer, run `gh stack rebase --upstack` and resubmit. Avoid interactive `gh stack modify` in automation.
+- After the bottom PR squash-merges, run `gh stack sync` so the remaining layers rebase and CI can run on the new bottom PR.
+- To test a skipped middle PR, run `gh pr edit <number> --add-label run-ci`. Without the retrigger workflow and its token, also rerun the skipped CI workflow with `gh run rerun <run-id>`.
+
+### Stack-aware CI gate invariants
+
+Preserve these invariants when editing workflows (`tests/test_workflows.py` enforces them mechanically):
+
+1. **Never add `edited` or `labeled` to `.github/workflows/validate.yml` (`on.pull_request.types`).** A skipped run triggered by a PR description edit or unrelated label on the same commit SHA overwrites a failed required status check with green. Keep `edited`/`labeled` isolated in [stack-ci-retrigger.yml](../.github/workflows/stack-ci-retrigger.yml).
+2. **Always use fail-open expressions on gated jobs**: every gated job in `validate.yml` must check `needs.stack-gate.outputs.should-run != 'false'` (never `== 'true'`).
+3. **Keep `ci-required` (`CI Required`) and the 5 static validation job names in sync**: keep `Validate foundation`, `Validate cluster`, `Validate bootstrap`, `Validate identity`, and `manifests` static, keep `ci-required.needs` aligned with `stack-gate`, `changes`, and all validation jobs, and keep `if: ${{ always() && !cancelled() && !github.event.deleted }}` on `ci-required`.
+4. **Pin every remote GitHub Action to a full 40-character commit SHA** across `.github/**/*.yml`.
+5. **Never cancel post-merge runs on `main`**: keep `cancel-in-progress: ${{ github.event_name == 'pull_request' }}`.
+6. **Never add `actions/checkout` to `_stack-ci-gate.yml`**, keep non-`gh-stack` PRs fail-safe (`should-run = 'true'`), and treat draft PRs the same as ready PRs.
+7. **Keep `validate.yml` environment-free (no cloud credentials / `id-token`)**: `stack-gate` may only request `contents: read` and `pull-requests: read`.
 
 ## After a stack merge
 

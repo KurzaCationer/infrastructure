@@ -7,7 +7,7 @@ ALL = {"foundation", "cluster", "bootstrap", "identity", "manifests", "render"}
 
 
 def checks_for(path):
-    if path.startswith("docs/") or path in {"README.md", "AGENTS.md", "GLOSSARY.md"}:
+    if path.startswith("docs/") or path in {"README.md", "AGENTS.md", "GLOSSARY.md", "CODING_STANDARDS.md"}:
         return set()
     if path.startswith("terraform/layers/00-foundation/"):
         return {"foundation"}
