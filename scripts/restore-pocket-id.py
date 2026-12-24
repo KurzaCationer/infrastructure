@@ -591,7 +591,7 @@ def import_admin_group(
     config = """
 terraform {
   required_providers {
-    pocketid = { source = "irashack/pocketid" }
+    pocketid = { source = "pocket-id/pocketid" }
   }
 }
 provider "pocketid" {}
