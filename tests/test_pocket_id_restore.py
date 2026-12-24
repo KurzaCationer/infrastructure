@@ -10,8 +10,17 @@ from pathlib import Path
 from unittest.mock import patch
 
 from pocket_fixtures import (
-    GROUP_ID, HEALTHCHECK, REPO_ROOT, SECRET_KEY, TEST_IMAGE, TEST_KEY,
-    FakeKubectl, PocketTestCase, b64, fake_age, restore_mod,
+    GROUP_ID,
+    HEALTHCHECK,
+    REPO_ROOT,
+    SECRET_KEY,
+    TEST_IMAGE,
+    TEST_KEY,
+    FakeKubectl,
+    PocketTestCase,
+    b64,
+    fake_age,
+    restore_mod,
 )
 
 PVC_KEY = ("-n", "pocket-id", "get", "pvc", "pocket-id-data")

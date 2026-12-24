@@ -1,11 +1,12 @@
 import unittest
+from typing import Any
 
 from pocket_waf import APPROVAL, approved
 
 
 class EnrollmentTests(unittest.TestCase):
     def test_claim_lifecycle(self):
-        metadata = {"uid": "first"}
+        metadata: dict[str, Any] = {"uid": "first"}
         claim = {"metadata": metadata, "status": {"phase": "Bound"}}
         self.assertFalse(approved(claim))
         metadata["annotations"] = {APPROVAL: "first"}

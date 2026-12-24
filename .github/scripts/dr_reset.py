@@ -11,22 +11,22 @@ to ``disabled``.
 from __future__ import annotations
 
 import base64
-from datetime import datetime, timezone
 import errno
 import hashlib
 import http.client
 import json
 import os
-from pathlib import Path
 import socket
 import ssl
 import subprocess
 import sys
 import tempfile
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
-import uuid
 
 import yaml
 
@@ -325,7 +325,7 @@ def reset() -> None:
     validate_inputs()
     check_bucket_versioning()
     present = sorted(existing_keys())
-    utc_stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    utc_stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     archive_prefix = f"archive/{utc_stamp}/"
 
     with tempfile.TemporaryDirectory(prefix="dr-reset-") as tmp:

@@ -16,10 +16,10 @@ unofficial community tracker with no documented public REST API:
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
 import json
 import os
 import sys
+from dataclasses import dataclass
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen

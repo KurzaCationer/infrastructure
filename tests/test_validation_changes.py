@@ -26,7 +26,8 @@ class ValidationChangesTests(unittest.TestCase):
                      ".github/scripts/pocket_waf.py", "scripts/pocket.py", "tests/check_manifests.py"):
             self.assertEqual(checks_for(path), {"manifests", "render"}, path)
         for path in ("tests/test_workflows.py", "scripts/setup-rehearsal-foundation.py",
-                     ".github/scripts/dr_reset.py", ".github/actions/aws/action.yml", ".github/workflows/deploy.yml"):
+                     ".github/scripts/dr_reset.py", ".github/actions/aws/action.yml", ".github/workflows/deploy.yml",
+                     "pyproject.toml", ".github/actionlint.yaml"):
             self.assertEqual(checks_for(path), {"manifests"}, path)
 
     def test_shared_or_unknown_inputs_run_everything(self):

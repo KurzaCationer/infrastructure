@@ -3,7 +3,9 @@
 import contextlib
 import subprocess
 import unittest
+from email.message import Message
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 from urllib.error import HTTPError
 
@@ -28,7 +30,7 @@ class IdentityReconcileTests(PocketTestCase):
         }
 
     def run_identity(
-        self, *, tracked="", client_id="argocd", client_name="Argo CD", answer="replace",
+        self, *, tracked="", client_id: str | None = "argocd", client_name="Argo CD", answer="replace",
         import_status=0, saved_group=GROUP_ID, live_group=GROUP_ID, concurrent_apply=False,
         mutate_client=False, identity_state=None, secret_payload=None, resume_mode=False,
     ):
@@ -99,7 +101,7 @@ class IdentityReconcileTests(PocketTestCase):
 
     def test_tracked_mismatch_fails_fast_without_leaking_secrets(self):
         tracked = "pocketid_group.argocd_admins\npocketid_client.argocd"
-        cases = (
+        cases: tuple[tuple[dict[str, Any], str], ...] = (
             ({"saved_group": "other-group"}, "does not match the restored archive"),
             ({"live_group": "other-live-group"}, "does not match live Pocket ID"),
             ({"identity_state": self.make_identity_state(ssm_secret="wrong-ssm")}, "SSM"),
@@ -211,7 +213,7 @@ class IdentityReconcileTests(PocketTestCase):
         self.assertEqual((self.prompts, self.events), (0, ["init", "state", ("GET", CLIENT_PATH)]))
 
     def test_guards_stop_before_deleting_client(self):
-        cases = (
+        cases: tuple[tuple[dict[str, Any], str, Any], ...] = (
             ({"saved_group": "another-group"}, "does not match", ("GET", GROUPS_PATH)),
             ({"import_status": 1}, "client unchanged", "import"),
             ({"concurrent_apply": True}, "Unexpected identity state", "state"),
@@ -231,13 +233,13 @@ class IdentityReconcileTests(PocketTestCase):
 class PocketApiTests(unittest.TestCase):
     def test_only_optional_client_lookup_accepts_404(self):
         url = "http://127.0.0.1:1411"
-        with patch.object(restore_mod, "urlopen", side_effect=HTTPError(url, 404, "Not Found", {}, None)):
+        with patch.object(restore_mod, "urlopen", side_effect=HTTPError(url, 404, "Not Found", Message(), None)):
             self.assertIsNone(restore_mod.pocket_api_request(url, "key", "GET", CLIENT_PATH, allow_missing=True))
             for method in ("GET", "DELETE"):
                 with self.subTest(method=method), self.assertRaisesRegex(restore_mod.RestoreError, "HTTP 404"):
                     restore_mod.pocket_api_request(url, "key", method, CLIENT_PATH)
         with (
-            patch.object(restore_mod, "urlopen", side_effect=HTTPError(url, 403, "Forbidden", {}, None)),
+            patch.object(restore_mod, "urlopen", side_effect=HTTPError(url, 403, "Forbidden", Message(), None)),
             self.assertRaisesRegex(restore_mod.RestoreError, "HTTP 403"),
         ):
             restore_mod.pocket_api_request(url, "key", "GET", CLIENT_PATH, allow_missing=True)

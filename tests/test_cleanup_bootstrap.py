@@ -1,9 +1,9 @@
 """Unit tests for .github/scripts/cleanup_bootstrap.py."""
 
 import json
-from pathlib import Path
 import subprocess
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import cleanup_bootstrap

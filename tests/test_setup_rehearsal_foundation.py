@@ -2,11 +2,10 @@
 from __future__ import annotations
 
 import importlib.util
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
-
 
 SCRIPT_PATH = Path(__file__).resolve().parents[1] / "scripts" / "setup-rehearsal-foundation.py"
 SPEC = importlib.util.spec_from_file_location("setup_rehearsal_foundation", SCRIPT_PATH)
@@ -30,7 +29,7 @@ class SetupRehearsalFoundationTests(unittest.TestCase):
         self.assertEqual(MOD.FOUNDATION_DIR.name, "00-foundation")
 
     def test_refuses_production_buckets_roles_users_and_prefixes(self):
-        with self.assertRaises(Exception):
+        with self.assertRaises((MOD.SetupError, MOD.ep.ProfileError)):
             MOD.build_foundation_config(
                 state_bucket="kurza-infrastructure-tf-state",
                 backup_bucket="kurza-recovery-test-backups",

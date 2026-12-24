@@ -1,10 +1,9 @@
 import json
-from pathlib import Path
 import runpy
 import subprocess
 import unittest
+from pathlib import Path
 from unittest.mock import patch
-
 
 ROOT = Path(__file__).resolve().parents[1]
 ssh = runpy.run_path(str(ROOT / "scripts/check-tailscale-ssh.py"))

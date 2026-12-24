@@ -1,8 +1,8 @@
 """Unit tests for .github/scripts/check_backup.py."""
 
-from datetime import datetime, timedelta, timezone
 import os
 import unittest
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 import check_backup
@@ -10,7 +10,7 @@ import check_backup
 
 class CheckBackupTests(unittest.TestCase):
     def test_freshness_accepts_recent_archive_and_ignores_other_keys(self):
-        now = datetime(2026, 12, 20, 8, 0, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 20, 8, 0, tzinfo=UTC)
         contents = [
             {"Key": "pocket-id/README.txt", "LastModified": now.isoformat(), "Size": 50},
             {"Key": "pocket-id/old.tar.gz.age", "LastModified": (now - timedelta(hours=40)).isoformat(), "Size": 4096},
@@ -19,7 +19,7 @@ class CheckBackupTests(unittest.TestCase):
         check_backup.check_freshness(contents, now=now)
 
     def test_freshness_rejects_missing_small_or_stale_backup(self):
-        now = datetime(2026, 12, 20, 8, 0, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 20, 8, 0, tzinfo=UTC)
         with patch.dict(os.environ, BACKUP_BUCKET="backups"):
             with self.assertRaisesRegex(SystemExit, "No Pocket ID backup"):
                 check_backup.check_freshness([], now=now)

@@ -1,0 +1,9 @@
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04
+
+paths:
+  .github/workflows/*.yml:
+    ignore:
+      # GitHub Actions concurrency.queue: max is not yet recognized by actionlint 1.7.x.
+      - 'unexpected key "queue" for "concurrency" section'

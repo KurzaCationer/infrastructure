@@ -44,7 +44,7 @@ activate() {
 }
 
 if activate "$base/tailscale" "$base/tailscaled"; then
-  for attempt in {1..30}; do
+  for _ in {1..30}; do
     if healthy; then exit 0; fi
     sleep 2
   done

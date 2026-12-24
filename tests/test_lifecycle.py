@@ -1,8 +1,8 @@
 import json
 import os
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import lifecycle
@@ -37,6 +37,7 @@ class DeploymentTests(unittest.TestCase):
             if verb == "put-object":
                 marker = Path(args[-1]).read_text()
             elif verb == "get-object":
+                assert marker is not None
                 Path(args[-1]).write_text(marker)
 
         with patch.object(lifecycle, "aws", side_effect=fake_s3):

@@ -5,11 +5,12 @@ import errno
 import io
 import json
 import os
-from pathlib import Path
 import socket
 import ssl
 import tempfile
 import unittest
+from email.message import Message
+from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
@@ -73,7 +74,7 @@ class FakeResponse:
 
 
 class FakeS3:
-    def __init__(self, objects, *, versioning="Enabled", corrupt_archive=False):
+    def __init__(self, objects, *, versioning: str | None = "Enabled", corrupt_archive=False):
         self.objects = dict(objects)
         self.versioning = versioning
         self.corrupt_archive = corrupt_archive
@@ -141,9 +142,9 @@ class DrResetTests(unittest.TestCase):
         url = "https://100.64.0.10:6443/version"
         refusal_cases = (
             ("http-200", FakeResponse(200), "HTTP 200"),
-            ("http-401", HTTPError(url, 401, "Unauthorized", {}, None), "HTTP 401"),
-            ("http-403", HTTPError(url, 403, "Forbidden", {}, None), "HTTP 403"),
-            ("http-503", HTTPError(url, 503, "Unavailable", {}, None), "HTTP 503"),
+            ("http-401", HTTPError(url, 401, "Unauthorized", Message(), None), "HTTP 401"),
+            ("http-403", HTTPError(url, 403, "Forbidden", Message(), None), "HTTP 403"),
+            ("http-503", HTTPError(url, 503, "Unavailable", Message(), None), "HTTP 503"),
             ("ssl-err", ssl.SSLError("cert expired"), "TLS endpoint responded"),
             ("url-ssl-err", URLError(ssl.SSLError("bad cert")), "TLS endpoint responded"),
             ("conn-reset", ConnectionResetError("reset"), "connection reset"),
@@ -192,7 +193,7 @@ class DrResetTests(unittest.TestCase):
                 self.subTest(code=code),
                 patch.dict(os.environ, BASE_ENV, clear=True),
                 patch.object(dr_reset, "aws", side_effect=fake),
-                patch.object(dr_reset, "urlopen", side_effect=HTTPError(url, code, "denied", {}, None)),
+                patch.object(dr_reset, "urlopen", side_effect=HTTPError(url, code, "denied", Message(), None)),
                 self.assertRaisesRegex(SystemExit, f"HTTP {code}"),
             ):
                 dr_reset.reset()

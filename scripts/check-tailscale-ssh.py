@@ -4,11 +4,11 @@
 import argparse
 import ipaddress
 import json
-from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 
 def target(status, hostname, ci, *, ci_tag="tag:ci", node_tag="tag:kurza-cluster"):

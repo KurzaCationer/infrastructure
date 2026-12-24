@@ -11,19 +11,20 @@ stores resumable checkpoints and timing reports outside Git.
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
 import datetime as dt
 import http.client
 import json
 import os
-from pathlib import Path
 import secrets
 import socket
 import ssl
 import subprocess
 import sys
 import time
-from typing import Any, Callable
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -70,7 +71,7 @@ class RehearsalError(RuntimeError):
 
 
 def utc_now() -> dt.datetime:
-    return dt.datetime.now(dt.timezone.utc)
+    return dt.datetime.now(dt.UTC)
 
 
 def format_utc(ts: dt.datetime) -> str:
@@ -439,7 +440,7 @@ def check_rehearsal_availability(
         print(f"WARNING: Could not check Hetzner availability via radar.iodev.org ({exc}).", file=sys.stderr)
         answer = prompt_fn("Continue anyway and rely on Hetzner API fallback? [y/N]: ").strip().lower()
         if answer not in {"y", "yes"}:
-            raise RehearsalError("Aborted because Hetzner availability could not be verified.")
+            raise RehearsalError("Aborted because Hetzner availability could not be verified.") from None
         return explicit_location or "auto"
 
     print(report.summary(), flush=True)
@@ -801,6 +802,7 @@ class RehearsalRunner:
         }
 
     def _run_phase(self, phase: str) -> None:
+        assert self.paths is not None
         started = utc_now()
         t_start = time.monotonic()
         waited = 0.0
@@ -1101,7 +1103,7 @@ class RehearsalRunner:
             self.state["last_error"] = f"{current_phase}: {exc}"
             self._save()
             print(f"\nREHEARSAL STOPPED during phase '{current_phase}': {exc}", file=sys.stderr)
-            print(f"Environment left untouched. Resume with:", file=sys.stderr)
+            print("Environment left untouched. Resume with:", file=sys.stderr)
             print(f"  python scripts/run-recovery-test.py --resume {self.state['run_id']}", file=sys.stderr)
             print(
                 "If abandoning, clean up with recovery-test.yml (action=destroy, confirmation=destroy, recovery=verified).",
