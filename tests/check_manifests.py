@@ -233,6 +233,38 @@ def render_charts(apps):
     return rendered
 
 
+def check_daemonset_hostport_rollout(resources):
+    for resource in resources:
+        if resource.get("kind") != "DaemonSet":
+            continue
+        name = resource["metadata"]["name"]
+        pod_spec = resource["spec"]["template"]["spec"]
+        containers = [*pod_spec.get("initContainers", []), *pod_spec.get("containers", [])]
+        has_host_port = any(
+            port.get("hostPort")
+            for container in containers
+            for port in container.get("ports", [])
+        )
+        if not has_host_port:
+            continue
+        strategy = resource["spec"].get("updateStrategy") or {}
+        rolling = strategy.get("rollingUpdate") or {}
+        max_unavailable = rolling.get("maxUnavailable")
+        max_surge = rolling.get("maxSurge")
+        require(
+            strategy.get("type") == "RollingUpdate"
+            and isinstance(max_unavailable, int)
+            and not isinstance(max_unavailable, bool)
+            and max_unavailable >= 1
+            and isinstance(max_surge, int)
+            and not isinstance(max_surge, bool)
+            and max_surge == 0,
+            f"DaemonSet {name} uses hostPort and must set "
+            f"updateStrategy.rollingUpdate maxUnavailable>=1 and maxSurge==0 "
+            f"(got {strategy!r})",
+        )
+
+
 def check_traefik(traefik):
     pod = one(traefik, "DaemonSet", "traefik")["spec"]["template"]["spec"]
     container, = pod["containers"]
@@ -440,6 +472,8 @@ def check_legacy_migration(argocd_url):
     eso_store = children(apps, "external-secrets-store")
     ts_platform = children(apps, "tailscale-operator")
     rendered = render_charts(apps)
+    for objects in rendered.values():
+        check_daemonset_hostport_rollout(objects)
     check_external_secrets(apps, rendered["external-secrets"], eso_store)
     check_tailscale_operator(apps, rendered["tailscale-operator"], ts_platform)
     check_traefik(rendered["traefik"])
@@ -516,6 +550,8 @@ def check_recovery_test(releases, outputs):
             and ts_ing["spec"]["tls"][0]["hosts"] == ["argocd-rebuild"],
             "Unexpected recovery-test Tailscale Ingress")
 
+    for objects in (root, apps, policies, pocket, probe, ingress, eso_store, ts_platform):
+        check_daemonset_hostport_rollout(objects)
     rendered_text = yaml.safe_dump_all([
         *apps, *policies, *pocket, *probe, *ingress, *eso_store, *ts_platform
     ])
@@ -590,6 +626,8 @@ def main():
             "Bitwarden operator Application must be retired")
     check_external_secrets(apps, rendered["external-secrets"], eso_store)
     check_tailscale_operator(apps, rendered["tailscale-operator"], ts_platform)
+    for objects in (argo, root, apps, policies, pocket, dmc_init, ingress, ts_platform, eso_store, *rendered.values()):
+        check_daemonset_hostport_rollout(objects)
     check_traefik(rendered["traefik"])
     check_argocd_self_managed(apps, rendered["argocd"], outputs["argocd_url"]["value"])
     check_legacy_migration(outputs["argocd_url"]["value"])

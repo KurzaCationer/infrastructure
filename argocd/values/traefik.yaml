@@ -1,6 +1,12 @@
 # One host port per node, with no external LoadBalancer service.
 deployment:
   kind: DaemonSet
+# Single-node hostPort 80/443 cannot surge; replace in place (~5-15s ingress blip, see ADR 0001).
+updateStrategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxUnavailable: 1
+    maxSurge: 0
 service:
   spec:
     type: ClusterIP
