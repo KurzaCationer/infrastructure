@@ -1,6 +1,7 @@
-"""Delete GitOps root Application and Tailscale ingress resources before destroying bootstrap."""
+"""Delete GitOps root Application, Tailscale ingress, and ESO blockers before destroying bootstrap."""
 
 import argparse
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -11,6 +12,19 @@ ROOT_APPLICATION = "infrastructure"
 ARGOCD_NAMESPACE = "argocd"
 INGRESS_NAME = "argocd"
 PROXY_GROUP_NAME = "argocd-ingress"
+
+# External Secrets Operator omits Argo CD's cascade finalizer so ESO stays alive
+# during root deletion. Delete ExternalSecrets before 02-bootstrap tears down
+# namespaces concurrently, and remove ESO's cluster-scoped fail-closed webhooks
+# so terminating namespaces cannot deadlock if external-secrets disappears first.
+ESO_NAMESPACE = "external-secrets"
+ESO_DEPLOYMENTS = ("external-secrets", "external-secrets-webhook")
+ESO_CRD = "externalsecrets.external-secrets.io"
+ESO_FINALIZER = "externalsecrets.external-secrets.io/externalsecret-cleanup"
+ESO_VALIDATING_WEBHOOKS = (
+    "externalsecret-validate",
+    "secretstore-validate",
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CLUSTER_DIR = REPO_ROOT / "terraform" / "layers" / "01-cluster"
@@ -61,6 +75,95 @@ def crd_exists(kubeconfig, crd_name):
     return bool(result.stdout.strip())
 
 
+def eso_available(kubeconfig):
+    for deployment in ESO_DEPLOYMENTS:
+        result = subprocess.run(
+            ["kubectl", f"--kubeconfig={kubeconfig}", "--request-timeout=30s",
+             "get", "deployment", deployment, f"--namespace={ESO_NAMESPACE}",
+             "--ignore-not-found=true", "-o", "jsonpath={.status.availableReplicas}"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+        )
+        if result.returncode != 0:
+            sys.exit(f"Failed checking ESO deployment {deployment}: {result.stderr.strip()}")
+        raw = result.stdout.strip()
+        if not raw.isdigit() or int(raw) < 1:
+            return False
+    return True
+
+
+def delete_eso_webhooks(kubeconfig):
+    for webhook in ESO_VALIDATING_WEBHOOKS:
+        print(f"Deleting validatingwebhookconfiguration/{webhook}...", flush=True)
+        subprocess.run(
+            ["kubectl", f"--kubeconfig={kubeconfig}", "--request-timeout=30s",
+             "delete", "validatingwebhookconfiguration", webhook, "--timeout=60s",
+             "--ignore-not-found=true", "--wait=true"],
+            check=True,
+        )
+
+
+def clear_orphaned_eso_finalizers(kubeconfig):
+    result = subprocess.run(
+        ["kubectl", f"--kubeconfig={kubeconfig}", "--request-timeout=30s",
+         "get", ESO_CRD, "--all-namespaces", "-o", "json"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        sys.exit(f"Failed listing {ESO_CRD}: {result.stderr.strip()}")
+    items = json.loads(result.stdout or "{}").get("items") or []
+    for item in items:
+        meta = item.get("metadata") or {}
+        finalizers = meta.get("finalizers") or []
+        if ESO_FINALIZER not in finalizers:
+            continue
+        namespace = meta["namespace"]
+        name = meta["name"]
+        remaining = [entry for entry in finalizers if entry != ESO_FINALIZER]
+        print(f"Clearing orphaned ESO finalizer on {namespace}/{name}...", flush=True)
+        subprocess.run(
+            ["kubectl", f"--kubeconfig={kubeconfig}", "--request-timeout=30s",
+             "patch", ESO_CRD, name, f"--namespace={namespace}",
+             "--type=merge", "-p", json.dumps({"metadata": {"finalizers": remaining}})],
+            check=True,
+        )
+
+
+def cleanup_external_secrets(kubeconfig):
+    has_crd = crd_exists(kubeconfig, ESO_CRD)
+    if has_crd and eso_available(kubeconfig):
+        print(f"Deleting all {ESO_CRD} while ESO is running...", flush=True)
+        subprocess.run(
+            ["kubectl", f"--kubeconfig={kubeconfig}", "--request-timeout=30s",
+             "delete", ESO_CRD, "--all", "--all-namespaces", "--timeout=120s",
+             "--ignore-not-found=true", "--wait=true"],
+            check=True,
+        )
+        delete_eso_webhooks(kubeconfig)
+        return
+
+    # ESO controller/webhook is unavailable (e.g., retrying after an interrupted destroy):
+    # remove the fail-closed validating webhooks first so patching/deleting orphaned
+    # ExternalSecrets does not fail against a missing webhook Service.
+    delete_eso_webhooks(kubeconfig)
+    if not has_crd:
+        print(f"CRD {ESO_CRD} absent; skipping ExternalSecret cleanup.", flush=True)
+        return
+    clear_orphaned_eso_finalizers(kubeconfig)
+    print(f"Deleting remaining {ESO_CRD}...", flush=True)
+    subprocess.run(
+        ["kubectl", f"--kubeconfig={kubeconfig}", "--request-timeout=30s",
+         "delete", ESO_CRD, "--all", "--all-namespaces", "--timeout=60s",
+         "--ignore-not-found=true", "--wait=true"],
+        check=True,
+    )
+
+
 def cleanup_targets():
     ingress_name = os.environ.get("TS_INGRESS_NAME", INGRESS_NAME)
     proxy_group_name = os.environ.get("TS_PROXY_GROUP_NAME", PROXY_GROUP_NAME)
@@ -82,6 +185,7 @@ def delete_resources(kubeconfig):
              "delete", *args, "--ignore-not-found=true", "--wait=true"],
             check=True,
         )
+    cleanup_external_secrets(kubeconfig)
 
 
 def main(argv=None):
