@@ -116,7 +116,7 @@ Configure two GitHub Environments (`production` and `recovery-test`; see [ADR 00
 | Environment secrets | Value |
 | --- | --- |
 | `ESO_AWS_ACCESS_KEY_ID`, `ESO_AWS_SECRET_ACCESS_KEY` | Access key pair for the environment's `eso-reader` IAM user (production: `scripts/rotate-secret.py eso-key`; test: `scripts/setup-rehearsal-foundation.py --apply --create-eso-key`) |
-| `POCKET_OPERATOR_IP` | Dedicated public operator IPs (or public IPv6 `/64` CIDRs for privacy-rotated LAN subnets), one per line. Include IPv4 and IPv6 if used. No IPv4 CIDRs or IPv6 prefixes other than `/64`. |
+| `POCKET_OPERATOR_IP` | One IPv4 or IPv6 address, CIDR, or inclusive range (`192.0.2.3..192.0.2.7`) per line. Every matching source bypasses the enrollment block. CIDRs with host bits are normalized to the whole subnet. |
 
 | Environment variables | Value |
 | --- | --- |

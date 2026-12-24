@@ -51,38 +51,32 @@ def approval_annotation():
 
 def rule(addresses, enabled):
     ips = set()
-    cidrs = set()
+    ranges = set()
     for line in addresses.lstrip("\ufeff").splitlines():
         address = line.strip()
         if not address:
             continue
-        if "%" in address:
-            raise ValueError("Expected one public operator IP or IPv6 /64 CIDR per line.")
-        if "/" in address:
-            try:
-                net = ipaddress.ip_network(address, strict=False)
-            except ValueError:
-                # Never include individual lines of a multiline secret in CI logs.
-                raise ValueError("Expected one public operator IP or IPv6 /64 CIDR per line.") from None
-            if net.version != 6 or net.prefixlen != 64 or not net.is_global or net.is_multicast:
-                raise ValueError("Expected one public operator IP or IPv6 /64 CIDR per line.")
-            cidrs.add(str(net))
-            continue
         try:
-            ip = ipaddress.ip_address(address)
+            if "%" in address:
+                raise ValueError
+            if ".." in address:
+                start, end = map(ipaddress.ip_address, address.split(".."))
+                if start.version != end.version or start > end:
+                    raise ValueError
+                ranges.add(f"{start}..{end}")
+            elif "/" in address:
+                ranges.add(str(ipaddress.ip_network(address, strict=False)))
+            else:
+                ips.add(str(ipaddress.ip_address(address)))
         except ValueError:
             # Never include individual lines of a multiline secret in CI logs.
-            raise ValueError("Expected one public operator IP or IPv6 /64 CIDR per line.") from None
-        if not ip.is_global or ip.is_multicast:
-            raise ValueError("Expected one public operator IP or IPv6 /64 CIDR per line.")
-        ips.add(str(ip))
-    if not ips and not cidrs:
-        raise ValueError("Provide at least one public operator IP or IPv6 /64 CIDR.")
-    # Keep single-IP expressions compatible with existing enrollment rules, and use
-    # Cloudflare's `not ip.src in {...}` syntax for IPv6 /64 CIDRs.
+            raise ValueError("Expected one IP address, CIDR, or start..end range per line.") from None
+    if not ips and not ranges:
+        raise ValueError("Provide at least one operator IP address, CIDR, or range.")
+    # Enrollment verification compares existing expressions verbatim.
     clauses = [f"ip.src ne {ip}" for ip in sorted(ips)]
-    if cidrs:
-        clauses.append(f"not ip.src in {{{' '.join(sorted(cidrs))}}}")
+    if ranges:
+        clauses.append(f"not ip.src in {{{' '.join(sorted(ranges))}}}")
     exclusions = " and ".join(clauses)
     host = hostname()
     return {

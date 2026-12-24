@@ -199,11 +199,25 @@ class EnrollmentWorkflow(unittest.TestCase):
             "and not ip.src in {2606:4700:4700::/64 2606:4700:4701::/64})",
         )
 
+    def test_mixed_operator_sources(self):
+        sources = (
+            "10.0.0.1\n192.0.2.9/24\n192.0.2.0/24\n2001:db8::1/56\n"
+            "192.0.2.1..192.0.2.9\nfd00::1..fd00::f"
+        )
+        self.assertIn(
+            "ip.src ne 10.0.0.1 and not ip.src in {192.0.2.0/24 "
+            "192.0.2.1..192.0.2.9 2001:db8::/56 fd00::1..fd00::f}",
+            waf.rule(sources, True)["expression"],
+        )
+
+    def test_prefix_boundaries(self):
+        for cidr in ("0.0.0.0/0", "::/0", "1.1.1.1/32", "fe80::1/128"):
+            with self.subTest(cidr=cidr):
+                self.assertIn(f"not ip.src in {{{cidr}}}", waf.rule(cidr, True)["expression"])
+
     def test_invalid_line_prevents_update(self):
-        for addresses in (" \r\n", "1.1.1.1\n10.0.0.1", "1.1.1.1\ninvalid",
-                          "1.1.1.1\n2606:4700:4700::1111%eth0",
-                          "1.1.1.1\n2606:4700:4700::/56",
-                          "1.1.1.1\nfe80::/64"):
+        for addresses in (" \r\n", "1.1.1.1\ninvalid", "1.1.1.1\nfe80::1%eth0",
+                          "1.1.1.1\n::/129", "1.1.1.1\n192.0.2.1..invalid"):
             with patch.dict(os.environ, POCKET_OPERATOR_IP=addresses), self.assertRaises(ValueError):
                 waf.configure(self.rules, True)
         self.api.assert_not_called()
@@ -211,17 +225,11 @@ class EnrollmentWorkflow(unittest.TestCase):
     def test_invalid_operator(self):
         for address in (
             "",
-            "10.0.0.1",
-            "1.1.1.1/24",
-            "1.1.1.1/32",
+            "1.1.1.1/33",
             "1.1.1.1 or true",
-            "2606:4700::/48",
-            "2606:4700:4700::/56",
-            "2606:4700:4700::1/128",
-            "fe80::/64",
-            "fd00::/64",
-            "ff02::/64",
-            "2001:db8::/64",
+            "192.0.2.9..192.0.2.1",
+            "192.0.2.1..::1",
+            "192.0.2.1..192.0.2.2} or true",
             "2606:4700:4700::%eth0/64",
         ):
             with self.subTest(address=address), self.assertRaises(ValueError):
