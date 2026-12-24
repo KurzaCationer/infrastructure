@@ -36,7 +36,7 @@ class ValidationChangesTests(unittest.TestCase):
             self.assertEqual(checks_for(path), ALL, path)
 
     def test_documentation_only_needs_the_comparison(self):
-        for path in ("README.md", "AGENTS.md", "GLOSSARY.md", "docs/adr/example.md"):
+        for path in ("README.md", "AGENTS.md", "GLOSSARY.md", "CODING_STANDARDS.md", "docs/adr/example.md"):
             self.assertEqual(checks_for(path), set(), path)
 
     @patch("validation_changes.subprocess.check_output")
