@@ -112,8 +112,12 @@ Run sudden-loss **Recovery rehearsals** against the isolated `recovery-test` env
 ```bash
 python3 scripts/run-recovery-test.py --dry-run
 python3 scripts/run-recovery-test.py
-# Resume after a failure or Ctrl-C (never auto-destroys):
+# Non-interactive / agent-friendly mode (saves checkpoint and exits 42 at operator pauses):
+python3 scripts/run-recovery-test.py --yes --pause-exit
+# Resume after a failure, Ctrl-C, or --pause-exit (never auto-destroys):
 python3 scripts/run-recovery-test.py --resume <run-id>
+# Opt-in post-destroy cleanup of isolated recovery-test leftovers (followed by re-audit):
+python3 scripts/run-recovery-test.py --resume <run-id> --cleanup-leftovers
 ```
 
 [run-recovery-test.py](../scripts/run-recovery-test.py) orchestrates the full sequence below from a single pushed ref (with `--ref` to override), takes one upfront confirmation, runs the `radar.iodev.org/cloud-status` `cax21` availability check before provisioning and server deletion, pauses only for browser passkey/SSO checks and manual WAF/`svc:argocd` spot-checks, saves checkpoints and reports under `~/pocket-id-backups/rehearsal-runs/<run-id>/`, and prints a ready-to-paste RTO snippet for [platform.md](platform.md#how-to-measure-recovery).

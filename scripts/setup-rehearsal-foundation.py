@@ -9,6 +9,7 @@ the `recovery-test` GitHub Environment. It never touches `01-cluster`,
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import os
 import re
@@ -16,6 +17,8 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any
+from urllib.parse import unquote
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / ".github" / "scripts"))
@@ -123,15 +126,272 @@ def ensure_state_bucket(bucket: str, region: str) -> None:
     ])
 
 
-def require_github_actions_role(role_name: str) -> None:
-    """Fail fast with clear guidance if the OIDC IAM role has not been created yet."""
-    probe = _run(["aws", "iam", "get-role", "--role-name", role_name], check=False, capture=True)
+def _as_list(value: Any) -> list[Any]:
+    if value is None:
+        return []
+    return list(value) if isinstance(value, list) else [value]
+
+
+def _parse_policy_document(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        return json.loads(unquote(raw))
+    return {}
+
+
+def resolve_expected_oidc_sub(
+    repo: str = DEFAULT_REPO,
+    environment: str = DEFAULT_ENVIRONMENT,
+) -> str:
+    """Resolve the exact GitHub OIDC `sub` claim for `repo` + `environment`.
+
+    Queries GitHub's repository OIDC customization endpoint so immutable subject
+    formats (e.g. `repo:Owner@<id>/repo@<id>:environment:<env>`) are detected
+    before CI runs. Falls back to `repo:<repo>:environment:<env>` if unavailable.
+    """
+    default_sub = f"repo:{repo}:environment:{environment}"
+    probe = _run(
+        ["gh", "api", f"repos/{repo}/actions/oidc/customization/sub"],
+        check=False,
+        capture=True,
+    )
+    if probe.returncode != 0 or not probe.stdout.strip():
+        return default_sub
+    try:
+        data = json.loads(probe.stdout)
+    except json.JSONDecodeError:
+        return default_sub
+    prefix = data.get("sub_claim_prefix")
+    if isinstance(prefix, str) and prefix.strip():
+        return f"{prefix.strip()}:environment:{environment}"
+    return default_sub
+
+
+def _condition_allows_value(condition: dict[str, Any], claim_key: str, expected: str) -> bool:
+    for op, matcher in (("StringEquals", lambda pat, val: pat == val), ("StringLike", lambda pat, val: fnmatch.fnmatchcase(val, pat))):
+        block = condition.get(op)
+        if not isinstance(block, dict):
+            continue
+        for candidate in _as_list(block.get(claim_key)):
+            if isinstance(candidate, str) and matcher(candidate, expected):
+                return True
+    return False
+
+
+def _extract_trust_subjects(document: dict[str, Any]) -> list[str]:
+    found: list[str] = []
+    for stmt in _as_list(document.get("Statement")):
+        if not isinstance(stmt, dict) or stmt.get("Effect") != "Allow":
+            continue
+        cond = stmt.get("Condition")
+        if not isinstance(cond, dict):
+            continue
+        for op in ("StringEquals", "StringLike"):
+            block = cond.get(op)
+            if isinstance(block, dict):
+                for val in _as_list(block.get("token.actions.githubusercontent.com:sub")):
+                    if isinstance(val, str):
+                        found.append(val)
+    return found
+
+
+def _validate_oidc_trust_policy(
+    document: dict[str, Any],
+    *,
+    role_name: str,
+    expected_sub: str,
+) -> list[str]:
+    errors: list[str] = []
+    oidc_statements: list[dict[str, Any]] = []
+    for stmt in _as_list(document.get("Statement")):
+        if not isinstance(stmt, dict) or stmt.get("Effect") != "Allow":
+            continue
+        actions = [str(a) for a in _as_list(stmt.get("Action"))]
+        if not any(fnmatch.fnmatchcase("sts:AssumeRoleWithWebIdentity", pat) for pat in actions):
+            continue
+        principal = stmt.get("Principal")
+        federated = _as_list(principal.get("Federated")) if isinstance(principal, dict) else []
+        if any("token.actions.githubusercontent.com" in str(p) for p in federated):
+            oidc_statements.append(stmt)
+
+    if not oidc_statements:
+        errors.append(
+            f"IAM role '{role_name}' trust policy does not allow sts:AssumeRoleWithWebIdentity "
+            "from GitHub's OIDC provider (token.actions.githubusercontent.com)."
+        )
+        return errors
+
+    aud_ok = any(
+        isinstance(stmt.get("Condition"), dict)
+        and _condition_allows_value(stmt["Condition"], "token.actions.githubusercontent.com:aud", "sts.amazonaws.com")
+        for stmt in oidc_statements
+    )
+    if not aud_ok:
+        errors.append(
+            f"IAM role '{role_name}' trust policy does not allow audience 'sts.amazonaws.com' "
+            "(token.actions.githubusercontent.com:aud)."
+        )
+
+    sub_ok = any(
+        isinstance(stmt.get("Condition"), dict)
+        and _condition_allows_value(stmt["Condition"], "token.actions.githubusercontent.com:sub", expected_sub)
+        for stmt in oidc_statements
+    )
+    if not sub_ok:
+        configured = _extract_trust_subjects(document)
+        found_desc = ", ".join(repr(s) for s in configured) if configured else "(none)"
+        errors.append(
+            f"IAM role '{role_name}' OIDC trust policy subject does not match expected '{expected_sub}' "
+            f"(found: {found_desc}). Update the role trust policy so GitHub Actions OIDC can assume it."
+        )
+    return errors
+
+
+def _statement_allows(stmt: dict[str, Any], action: str, resource: str) -> bool:
+    if stmt.get("Effect") != "Allow":
+        return False
+    actions = [str(a).lower() for a in _as_list(stmt.get("Action"))]
+    if not any(fnmatch.fnmatchcase(action.lower(), pat) for pat in actions):
+        return False
+    resources = [str(r) for r in _as_list(stmt.get("Resource"))]
+    return any(fnmatch.fnmatchcase(resource, pat) for pat in resources)
+
+
+def _validate_state_bucket_policies(
+    documents: list[dict[str, Any]],
+    *,
+    role_name: str,
+    state_bucket: str,
+) -> list[str]:
+    statements = [
+        stmt
+        for doc in documents
+        for stmt in _as_list(doc.get("Statement"))
+        if isinstance(stmt, dict)
+    ]
+    bucket_arn = f"arn:aws:s3:::{state_bucket}"
+    required_checks = (
+        ("s3:ListBucket", bucket_arn, f"s3:ListBucket on {bucket_arn}"),
+        ("s3:GetBucketVersioning", bucket_arn, f"s3:GetBucketVersioning on {bucket_arn}"),
+        ("s3:GetObject", f"{bucket_arn}/cluster/terraform.tfstate", f"s3:GetObject on {state_bucket}/cluster/terraform.tfstate"),
+        ("s3:PutObject", f"{bucket_arn}/cluster/terraform.tfstate", f"s3:PutObject on {state_bucket}/cluster/terraform.tfstate"),
+        ("s3:GetObject", f"{bucket_arn}/bootstrap/terraform.tfstate", f"s3:GetObject on {state_bucket}/bootstrap/terraform.tfstate"),
+        ("s3:PutObject", f"{bucket_arn}/bootstrap/terraform.tfstate", f"s3:PutObject on {state_bucket}/bootstrap/terraform.tfstate"),
+        ("s3:GetObject", f"{bucket_arn}/identity/terraform.tfstate", f"s3:GetObject on {state_bucket}/identity/terraform.tfstate"),
+        ("s3:PutObject", f"{bucket_arn}/identity/terraform.tfstate", f"s3:PutObject on {state_bucket}/identity/terraform.tfstate"),
+        ("s3:GetObject", f"{bucket_arn}/cluster/deployment-status", f"s3:GetObject on {state_bucket}/cluster/deployment-status"),
+        ("s3:PutObject", f"{bucket_arn}/cluster/deployment-status", f"s3:PutObject on {state_bucket}/cluster/deployment-status"),
+        ("s3:DeleteObject", f"{bucket_arn}/cluster/terraform.tfstate.tflock", f"s3:DeleteObject on {state_bucket}/cluster/terraform.tfstate.tflock"),
+        ("s3:DeleteObject", f"{bucket_arn}/bootstrap/terraform.tfstate.tflock", f"s3:DeleteObject on {state_bucket}/bootstrap/terraform.tfstate.tflock"),
+        ("s3:DeleteObject", f"{bucket_arn}/identity/terraform.tfstate.tflock", f"s3:DeleteObject on {state_bucket}/identity/terraform.tfstate.tflock"),
+        ("s3:GetObject", f"{bucket_arn}/archive/probe", f"s3:GetObject on {state_bucket}/archive/*"),
+        ("s3:PutObject", f"{bucket_arn}/archive/probe", f"s3:PutObject on {state_bucket}/archive/*"),
+    )
+    missing = [
+        label
+        for action, resource, label in required_checks
+        if not any(_statement_allows(stmt, action, resource) for stmt in statements)
+    ]
+    if not missing:
+        return []
+    return [
+        f"IAM role '{role_name}' is missing required Terraform state-bucket permissions for '{state_bucket}' "
+        f"(attach/update the tf-state-access policy per docs/setup.md): " + "; ".join(missing)
+    ]
+
+
+def _load_role_policy_documents(role_name: str) -> list[dict[str, Any]]:
+    documents: list[dict[str, Any]] = []
+
+    attached_probe = _run(
+        ["aws", "iam", "list-attached-role-policies", "--role-name", role_name, "--output", "json"],
+        check=False,
+        capture=True,
+    )
+    if attached_probe.returncode != 0:
+        raise SetupError(f"Unable to list attached IAM policies for role '{role_name}': {attached_probe.stderr.strip()}")
+    attached = json.loads(attached_probe.stdout or "{}").get("AttachedPolicies") or []
+    for entry in attached:
+        policy_arn = str(entry.get("PolicyArn") or "")
+        if not policy_arn:
+            continue
+        meta_probe = _run(
+            ["aws", "iam", "get-policy", "--policy-arn", policy_arn, "--output", "json"],
+            check=False,
+            capture=True,
+        )
+        if meta_probe.returncode != 0:
+            raise SetupError(f"Unable to read IAM policy metadata for '{policy_arn}': {meta_probe.stderr.strip()}")
+        version_id = str((json.loads(meta_probe.stdout or "{}").get("Policy") or {}).get("DefaultVersionId") or "")
+        if not version_id:
+            continue
+        ver_probe = _run(
+            [
+                "aws", "iam", "get-policy-version",
+                "--policy-arn", policy_arn,
+                "--version-id", version_id,
+                "--output", "json",
+            ],
+            check=False,
+            capture=True,
+        )
+        if ver_probe.returncode != 0:
+            raise SetupError(f"Unable to read IAM policy version '{policy_arn}' ({version_id}): {ver_probe.stderr.strip()}")
+        doc = (json.loads(ver_probe.stdout or "{}").get("PolicyVersion") or {}).get("Document")
+        documents.append(_parse_policy_document(doc))
+
+    inline_probe = _run(
+        ["aws", "iam", "list-role-policies", "--role-name", role_name, "--output", "json"],
+        check=False,
+        capture=True,
+    )
+    if inline_probe.returncode != 0:
+        raise SetupError(f"Unable to list inline IAM policies for role '{role_name}': {inline_probe.stderr.strip()}")
+    for policy_name in json.loads(inline_probe.stdout or "{}").get("PolicyNames") or []:
+        pol_probe = _run(
+            [
+                "aws", "iam", "get-role-policy",
+                "--role-name", role_name,
+                "--policy-name", str(policy_name),
+                "--output", "json",
+            ],
+            check=False,
+            capture=True,
+        )
+        if pol_probe.returncode != 0:
+            raise SetupError(f"Unable to read inline IAM policy '{policy_name}' on '{role_name}': {pol_probe.stderr.strip()}")
+        doc = json.loads(pol_probe.stdout or "{}").get("PolicyDocument")
+        documents.append(_parse_policy_document(doc))
+
+    return documents
+
+
+def require_github_actions_role(
+    role_name: str,
+    *,
+    state_bucket: str | None = None,
+    repo: str = DEFAULT_REPO,
+    environment: str = DEFAULT_ENVIRONMENT,
+    expected_sub: str | None = None,
+) -> None:
+    """Fail fast if the OIDC IAM role is missing, trusts the wrong subject, or lacks state-bucket permissions."""
+    sub = expected_sub or resolve_expected_oidc_sub(repo=repo, environment=environment)
+    bucket = state_bucket or str(ep.load_profile("recovery-test")["tfStateBucket"])
+    probe = _run(["aws", "iam", "get-role", "--role-name", role_name, "--output", "json"], check=False, capture=True)
     if probe.returncode != 0:
         raise SetupError(
             f"IAM role '{role_name}' does not exist yet. Create it first trusting "
-            f"'repo:{DEFAULT_REPO}:environment:{DEFAULT_ENVIRONMENT}' (audience 'sts.amazonaws.com') "
-            "with state-bucket permissions (see docs/setup.md), then re-run this script."
+            f"'{sub}' (audience 'sts.amazonaws.com') "
+            f"with state-bucket permissions for '{bucket}' (see docs/setup.md), then re-run this script."
         )
+    role_data = json.loads(probe.stdout or "{}").get("Role") or {}
+    trust_doc = _parse_policy_document(role_data.get("AssumeRolePolicyDocument"))
+    errors = _validate_oidc_trust_policy(trust_doc, role_name=role_name, expected_sub=sub)
+    policy_docs = _load_role_policy_documents(role_name)
+    errors.extend(_validate_state_bucket_policies(policy_docs, role_name=role_name, state_bucket=bucket))
+    if errors:
+        raise SetupError("IAM role validation failed:\n- " + "\n- ".join(errors))
 
 
 def apply_foundation(config: dict[str, str], *, tf_data_dir: Path | None = None) -> None:
@@ -280,7 +540,11 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         ensure_state_bucket(config["state_bucket_name"], config["aws_region"])
-        require_github_actions_role(config["github_actions_role_name"])
+        require_github_actions_role(
+            config["github_actions_role_name"],
+            state_bucket=config["state_bucket_name"],
+            repo=args.repo,
+        )
         apply_foundation(config)
         recipient = ensure_age_key(args.age_key_path)
         variables = {

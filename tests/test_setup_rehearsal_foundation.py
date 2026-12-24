@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -104,6 +106,150 @@ class SetupRehearsalFoundationTests(unittest.TestCase):
             self.assertEqual(import_env["TF_DATA_DIR"], str(data_dir.resolve()))
             self.assertEqual(apply_env["TF_DATA_DIR"], str(data_dir.resolve()))
             self.assertIn("apply", apply_cmd)
+
+    def _make_trust_doc(self, sub: str, *, operator: str = "StringEquals", aud: str = "sts.amazonaws.com") -> dict:
+        return {
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Effect": "Allow",
+                "Principal": {"Federated": "arn:aws:iam::154009488279:oidc-provider/token.actions.githubusercontent.com"},
+                "Action": "sts:AssumeRoleWithWebIdentity",
+                "Condition": {
+                    "StringEquals": {"token.actions.githubusercontent.com:aud": aud},
+                    operator: {"token.actions.githubusercontent.com:sub": sub},
+                } if operator != "StringEquals" else {
+                    "StringEquals": {
+                        "token.actions.githubusercontent.com:aud": aud,
+                        "token.actions.githubusercontent.com:sub": sub,
+                    },
+                },
+            }],
+        }
+
+    def _make_state_policy_doc(self, bucket: str) -> dict:
+        return {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Effect": "Allow",
+                    "Action": ["s3:ListBucket", "s3:GetBucketVersioning"],
+                    "Resource": f"arn:aws:s3:::{bucket}",
+                },
+                {
+                    "Effect": "Allow",
+                    "Action": ["s3:GetObject", "s3:PutObject"],
+                    "Resource": [
+                        f"arn:aws:s3:::{bucket}/cluster/*",
+                        f"arn:aws:s3:::{bucket}/bootstrap/*",
+                        f"arn:aws:s3:::{bucket}/identity/*",
+                        f"arn:aws:s3:::{bucket}/archive/*",
+                    ],
+                },
+                {
+                    "Effect": "Allow",
+                    "Action": "s3:DeleteObject",
+                    "Resource": f"arn:aws:s3:::{bucket}/*.tflock",
+                },
+            ],
+        }
+
+    def test_require_github_actions_role_validates_oidc_sub_and_state_policy(self):
+        immutable_prefix = "repo:KurzaCationer@10160081/infrastructure@1424574917"
+        expected_sub = f"{immutable_prefix}:environment:recovery-test"
+        bucket = "kurza-recovery-test-tf-state"
+        trust_doc = self._make_trust_doc(expected_sub)
+        state_doc = self._make_state_policy_doc(bucket)
+
+        def fake_run(cmd, **kwargs):
+            if cmd[:2] == ["gh", "api"]:
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps({"use_immutable_subject": True, "sub_claim_prefix": immutable_prefix}), ""
+                )
+            if cmd[:3] == ["aws", "iam", "get-role"]:
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps({"Role": {"AssumeRolePolicyDocument": trust_doc}}), ""
+                )
+            if cmd[:3] == ["aws", "iam", "list-attached-role-policies"]:
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps({"AttachedPolicies": [{"PolicyArn": "arn:aws:iam::154009488279:policy/tf-state-access"}]}), ""
+                )
+            if cmd[:3] == ["aws", "iam", "get-policy"]:
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps({"Policy": {"DefaultVersionId": "v1"}}), ""
+                )
+            if cmd[:3] == ["aws", "iam", "get-policy-version"]:
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps({"PolicyVersion": {"Document": state_doc}}), ""
+                )
+            if cmd[:3] == ["aws", "iam", "list-role-policies"]:
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"PolicyNames": []}), "")
+            raise AssertionError(f"Unexpected cmd: {cmd}")
+
+        with patch.object(MOD, "_run", side_effect=fake_run):
+            MOD.require_github_actions_role(
+                "kurza-recovery-test-github-actions-role",
+                state_bucket=bucket,
+            )
+
+    def test_require_github_actions_role_surfaces_oidc_sub_and_policy_mismatches(self):
+        immutable_prefix = "repo:KurzaCationer@10160081/infrastructure@1424574917"
+        wrong_sub = "repo:KurzaCationer/infrastructure:environment:recovery-test"
+        bucket = "kurza-recovery-test-tf-state"
+        trust_doc = self._make_trust_doc(wrong_sub)
+
+        def fake_run(cmd, **kwargs):
+            if cmd[:2] == ["gh", "api"]:
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps({"use_immutable_subject": True, "sub_claim_prefix": immutable_prefix}), ""
+                )
+            if cmd[:3] == ["aws", "iam", "get-role"]:
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps({"Role": {"AssumeRolePolicyDocument": trust_doc}}), ""
+                )
+            if cmd[:3] == ["aws", "iam", "list-attached-role-policies"]:
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"AttachedPolicies": []}), "")
+            if cmd[:3] == ["aws", "iam", "list-role-policies"]:
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"PolicyNames": []}), "")
+            raise AssertionError(f"Unexpected cmd: {cmd}")
+
+        with (
+            patch.object(MOD, "_run", side_effect=fake_run),
+            self.assertRaises(MOD.SetupError) as ctx,
+        ):
+            MOD.require_github_actions_role(
+                "kurza-recovery-test-github-actions-role",
+                state_bucket=bucket,
+            )
+        msg = str(ctx.exception)
+        self.assertIn(f"{immutable_prefix}:environment:recovery-test", msg)
+        self.assertIn("tf-state-access", msg)
+        self.assertIn("s3:ListBucket", msg)
+
+    def test_require_github_actions_role_accepts_inline_policy_and_stringlike_sub(self):
+        bucket = "kurza-recovery-test-tf-state"
+        trust_doc = self._make_trust_doc("repo:KurzaCationer/infrastructure:environment:recovery-test", operator="StringLike")
+        state_doc = self._make_state_policy_doc(bucket)
+
+        def fake_run(cmd, **kwargs):
+            if cmd[:2] == ["gh", "api"]:
+                return subprocess.CompletedProcess(cmd, 1, "", "offline")
+            if cmd[:3] == ["aws", "iam", "get-role"]:
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps({"Role": {"AssumeRolePolicyDocument": trust_doc}}), ""
+                )
+            if cmd[:3] == ["aws", "iam", "list-attached-role-policies"]:
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"AttachedPolicies": []}), "")
+            if cmd[:3] == ["aws", "iam", "list-role-policies"]:
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"PolicyNames": ["tf-state-access"]}), "")
+            if cmd[:3] == ["aws", "iam", "get-role-policy"]:
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"PolicyDocument": state_doc}), "")
+            raise AssertionError(f"Unexpected cmd: {cmd}")
+
+        with patch.object(MOD, "_run", side_effect=fake_run):
+            MOD.require_github_actions_role(
+                "kurza-recovery-test-github-actions-role",
+                state_bucket=bucket,
+            )
 
 
 if __name__ == "__main__":
