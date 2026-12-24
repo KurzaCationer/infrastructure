@@ -49,12 +49,12 @@ jobs:
         with:
           ref: ${{ inputs.target_ref }}
           persist-credentials: false
-      - name: Load profile settings and validate reset request
+      - name: Load profile settings
         env:
           EXPECTED_CI_TAG: ${{ inputs.ci_tag }}
-        run: |
-          python3 .github/scripts/environment_profile.py github-env --profile "$PROFILE" --environment "$REHEARSAL_ENV" --expected-ci-tag "$EXPECTED_CI_TAG" --require-apply-auth
-          python3 .github/scripts/dr_reset.py check-inputs
+        run: python3 .github/scripts/environment_profile.py github-env --profile "$PROFILE" --environment "$REHEARSAL_ENV" --expected-ci-tag "$EXPECTED_CI_TAG" --require-apply-auth
+      - name: Validate reset request
+        run: python3 .github/scripts/dr_reset.py check-inputs
       - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
         with:
           version: '1.106.6'

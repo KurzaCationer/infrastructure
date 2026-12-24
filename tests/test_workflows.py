@@ -183,9 +183,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("inputs.confirmation == 'reset-dead-cluster'", job["if"])
         self.assertIn("inputs.recovery == 'verified'", job["if"])
         commands = [s.get("run", s.get("uses")) for s in job["steps"]]
-        order = ["dr_reset.py check-inputs", "tailscale/github-action", "actions/aws", "dr_reset.py reset"]
+        order = ["environment_profile.py github-env", "dr_reset.py check-inputs", "tailscale/github-action", "actions/aws", "dr_reset.py reset"]
         indices = [next(i for i, cmd in enumerate(commands) if part in cmd) for part in order]
         self.assertEqual(indices, sorted(indices))
+        self.assertLess(indices[0], indices[1], "GITHUB_ENV is only visible in subsequent steps")
 
     def test_enrollment_warns_when_identity_fails_after_release(self):
         steps = workflow("reusable-enrollment")["jobs"]["enrollment"]["steps"]
