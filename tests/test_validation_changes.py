@@ -30,7 +30,8 @@ class ValidationChangesTests(unittest.TestCase):
             self.assertEqual(checks_for(path), {"manifests"}, path)
 
     def test_shared_or_unknown_inputs_run_everything(self):
-        for path in (".github/workflows/validate.yml", ".github/scripts/validation_changes.py",
+        for path in (".github/workflows/validate.yml", ".github/workflows/_stack-ci-gate.yml",
+                     ".github/scripts/validation_changes.py",
                      ".github/actions/terraform/action.yml", ".gitattributes", "terraform/modules/new/main.tf"):
             self.assertEqual(checks_for(path), ALL, path)
 

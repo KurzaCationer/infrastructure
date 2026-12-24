@@ -28,7 +28,11 @@ def checks_for(path):
     }:
         return {"manifests", "render"}
 
-    if path in {".github/workflows/validate.yml", ".github/scripts/validation_changes.py"}:
+    if path in {
+        ".github/workflows/validate.yml",
+        ".github/workflows/_stack-ci-gate.yml",
+        ".github/scripts/validation_changes.py",
+    }:
         return ALL
     if path.startswith(".github/actions/terraform/"):
         return ALL

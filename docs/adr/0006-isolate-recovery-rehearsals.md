@@ -10,13 +10,13 @@ Live **Recovery rehearsals** run from this repository against a single-zone test
 ## Considered Options
 
 - **Separate AWS account and/or Tailscale tailnet**: Dropped for now to avoid extra account management and console overhead while IAM path/bucket policies, distinct Tailscale tags/services, and ACL grants provide isolation at `$0` extra cost. Revisit if any tailnet grant cannot be cleanly isolated.
-- **Separate repository fork or long-lived branch**: Rejected because it drifts from `main` and cannot faithfully rehearse the exact commit (including Graphite stacked PR branches) being verified.
+- **Separate repository fork or long-lived branch**: Rejected because it drifts from `main` and cannot faithfully rehearse the exact commit (including stacked PR branches) being verified.
 - **Dynamic `foundation-rehearsal/` state key prefix**: Unnecessary because the rehearsal already uses its own isolated S3 state bucket, so keeping `foundation/terraform.tfstate` preserves exact parity between production and rehearsal layouts.
 - **Local `recovery-test` applies of cluster/bootstrap/identity**: Rejected because bypassing the `recovery-test` concurrency lock, CI isolation checks, and OIDC environment increases the risk of accidental or colliding runs. Reading `environments/recovery-test.json` locally remains allowed for validation and `00-foundation` setup.
 
 ## Consequences
 
 - Moving production workflows into `environment: production` changes their GitHub OIDC `sub` claim from `:ref:refs/heads/main` to `:environment:production`, requiring a dual-`sub` transition on the AWS IAM role trust policy and Tailscale federated identities before dropping the old claim.
-- [validate.yml](../../.github/workflows/validate.yml) stays environment-free (no cloud access), keeps the exact 5 required check names, triggers on `pull_request` and Graphite Merge Queue temporary branches (`push: branches: ['gtmq_*']`, no `merge_group`), drops `paths:` filters and non-`pull_request` cancellation so Graphite stacked PRs and queue batches always report cleanly, and verifies both `production` and `recovery-test` rendered manifests.
+- [validate.yml](../../.github/workflows/validate.yml) stays environment-free (no cloud access), runs on PRs and pushes to `main` without workflow-level path filters, and verifies both `production` and `recovery-test` rendered manifests.
 - `scripts/setup-rehearsal-foundation.py` automates local `00-foundation` setup, out-of-band `eso-reader` access key creation, `recovery-test` GitHub Environment population, and `age` key generation without ever touching `01-cluster`–`03-identity`.
 - Sudden-loss rehearsals run first (preserving test external accounts/state across a simulated server loss) to measure recovery time and set the RTO target in [docs/platform.md](../platform.md); `scripts/rotate-secret.py` live e2e testing is out of scope for Phase 5.

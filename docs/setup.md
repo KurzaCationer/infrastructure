@@ -108,7 +108,7 @@ Store manually managed secrets as `SecureString` (`Standard` tier, `$0/mo`, ≤ 
 Configure two GitHub Environments (`production` and `recovery-test`; see [ADR 0006](adr/0006-isolate-recovery-rehearsals.md)):
 
 - **`production`**: no required reviewers (so nightly backups and `main` pushes run unattended), deployment branches restricted to `main`.
-- **`recovery-test`**: no required reviewer gate (fresh installs check Hetzner `cax21` availability via `radar.iodev.org/cloud-status` and fall back across `nbg1`/`fsn1`/`hel1`); keep deployment branches open to working/Graphite branches so PRs can be rehearsed before merge.
+- **`recovery-test`**: no required reviewer gate (fresh installs check Hetzner `cax21` availability via `radar.iodev.org/cloud-status` and fall back across `nbg1`/`fsn1`/`hel1`); keep deployment branches open to PR branches so PRs can be rehearsed before merge.
 
 > [!IMPORTANT]
 > Moving production workflows into `environment: production` changes their GitHub OIDC `sub` claim from `repo:KurzaCationer/infrastructure:ref:refs/heads/main` to `repo:KurzaCationer/infrastructure:environment:production`. Before merging the workflow PR, add the `:environment:production` subject alongside `:ref:refs/heads/main` on both the AWS IAM role trust policy and the Tailscale runner/node federations. After verifying a `production` run, remove the old `:ref:refs/heads/main` subject.

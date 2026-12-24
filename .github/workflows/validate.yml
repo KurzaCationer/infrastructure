@@ -1,13 +1,19 @@
+# Primary PR Validation Workflow wired to Stack CI Gate (`_stack-ci-gate.yml`).
+#
+# SECURITY / CORRECTNESS INVARIANT:
+#   DO NOT add `edited` or `labeled` to `on.pull_request.types` in this file.
+#   Doing so allows a PR title/description edit or unrelated label to create a
+#   skipped run on the same commit SHA, which GitHub Branch Protection treats as
+#   passing — overwriting a previous red failure with green.
+#   Use `stack-ci-retrigger.yml` for base-retarget / `run-ci` label reruns.
+
 name: Validate
 on:
   pull_request:
     types: [opened, reopened, synchronize]
-    branches-ignore:
-      - 'graphite-base/**'
-      - '**/graphite-base/**'
   push:
     branches:
-      - 'gtmq_*'
+      - 'main'
   workflow_dispatch:
 
 permissions:
@@ -18,8 +24,21 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  stack-gate:
+    if: ${{ !github.event.deleted }}
+    uses: ./.github/workflows/_stack-ci-gate.yml
+    permissions:
+      contents: read
+      pull-requests: read
+    with:
+      bottom-n: 1
+      run-top: true
+      force-run-label: run-ci
+      settle-wait-seconds: 25
+
   changes:
-    if: github.event_name == 'pull_request'
+    needs: stack-gate
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.stack-gate.outputs.should-run != 'false' }}
     runs-on: ubuntu-26.04
     outputs:
       foundation: ${{ steps.select.outputs.foundation }}
@@ -44,8 +63,8 @@ jobs:
   # required names static, even when a job skips. Missing outputs run the suite.
   foundation:
     name: Validate foundation
-    needs: changes
-    if: ${{ !cancelled() && !github.event.deleted && needs.changes.outputs.foundation != 'false' }}
+    needs: [stack-gate, changes]
+    if: ${{ !cancelled() && !github.event.deleted && needs.stack-gate.outputs.should-run != 'false' && needs.changes.outputs.foundation != 'false' }}
     runs-on: ubuntu-26.04
     env:
       LAYER: 00-foundation
@@ -70,8 +89,8 @@ jobs:
 
   cluster:
     name: Validate cluster
-    needs: changes
-    if: ${{ !cancelled() && !github.event.deleted && needs.changes.outputs.cluster != 'false' }}
+    needs: [stack-gate, changes]
+    if: ${{ !cancelled() && !github.event.deleted && needs.stack-gate.outputs.should-run != 'false' && needs.changes.outputs.cluster != 'false' }}
     runs-on: ubuntu-26.04
     env:
       LAYER: 01-cluster
@@ -79,8 +98,8 @@ jobs:
 
   bootstrap:
     name: Validate bootstrap
-    needs: changes
-    if: ${{ !cancelled() && !github.event.deleted && needs.changes.outputs.bootstrap != 'false' }}
+    needs: [stack-gate, changes]
+    if: ${{ !cancelled() && !github.event.deleted && needs.stack-gate.outputs.should-run != 'false' && needs.changes.outputs.bootstrap != 'false' }}
     runs-on: ubuntu-26.04
     env:
       LAYER: 02-bootstrap
@@ -88,16 +107,16 @@ jobs:
 
   identity:
     name: Validate identity
-    needs: changes
-    if: ${{ !cancelled() && !github.event.deleted && needs.changes.outputs.identity != 'false' }}
+    needs: [stack-gate, changes]
+    if: ${{ !cancelled() && !github.event.deleted && needs.stack-gate.outputs.should-run != 'false' && needs.changes.outputs.identity != 'false' }}
     runs-on: ubuntu-26.04
     env:
       LAYER: 03-identity
     steps: *terraform_steps
 
   manifests:
-    needs: changes
-    if: ${{ !cancelled() && !github.event.deleted && needs.changes.outputs.manifests != 'false' }}
+    needs: [stack-gate, changes]
+    if: ${{ !cancelled() && !github.event.deleted && needs.stack-gate.outputs.should-run != 'false' && needs.changes.outputs.manifests != 'false' }}
     env:
       PYTHONPATH: .github/scripts
     runs-on: ubuntu-26.04
@@ -112,3 +131,59 @@ jobs:
         run: |
           terraform -chdir=terraform/layers/02-bootstrap init -backend=false -input=false -lockfile=readonly
           /usr/bin/python3 tests/check_manifests.py
+
+  # Single Required Status Check aggregator (can replace requiring all 5 checks
+  # individually in GitHub Rulesets while keeping all 5 static names intact).
+  ci-required:
+    name: CI Required
+    needs: [stack-gate, changes, foundation, cluster, bootstrap, identity, manifests]
+    if: ${{ always() && !cancelled() && !github.event.deleted }}
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Aggregate validation results
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          NEEDS_JSON: ${{ toJson(needs) }}
+        with:
+          script: |
+            const needs = JSON.parse(process.env.NEEDS_JSON);
+            const gate = needs['stack-gate'];
+            const changes = needs.changes;
+            const shouldRun = gate?.outputs?.['should-run'];
+            const reason = gate?.outputs?.reason || 'unknown';
+
+            // Mid-stack PR intentionally skipped by the stack gate.
+            if (shouldRun === 'false') {
+              core.info(`Validation skipped by stack gate (${reason}). Marking required check as passing.`);
+              return;
+            }
+
+            if (changes && ['failure', 'cancelled'].includes(changes.result)) {
+              core.setFailed(`Change selector job did not succeed: changes=${changes.result}`);
+              return;
+            }
+
+            const validationJobs = Object.entries(needs).filter(
+              ([name]) => name !== 'stack-gate' && name !== 'changes'
+            );
+
+            const failed = validationJobs.filter(([name, job]) => {
+              if (job.result === 'success') return false;
+              // Allow jobs intentionally skipped by validation_changes.py path selection.
+              if (
+                job.result === 'skipped' &&
+                changes?.result === 'success' &&
+                changes?.outputs?.[name] === 'false'
+              ) {
+                return false;
+              }
+              return true;
+            });
+
+            if (failed.length > 0) {
+              const details = failed.map(([name, job]) => `${name}=${job.result}`).join(', ');
+              core.setFailed(`Required validation jobs did not succeed (${reason}): ${details}`);
+              return;
+            }
+
+            core.info(`Validation checks succeeded (${reason}).`);
